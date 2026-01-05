@@ -151,4 +151,4 @@ if prompt := st.chat_input("Ask a question about your uploaded documents"):
                 st.markdown(response)
                 st.session_state.messages.append({"role": "assistant", "content": response})
         else:
-            st.error("Orchestrator not initialized. Fix environment variables.")
+            st.error("Orchestrator not initialized. Fix environment variables. (.env)")
