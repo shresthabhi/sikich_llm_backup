@@ -118,7 +118,7 @@ if "orchestrator" not in st.session_state:
 
 # Sidebar for Ingestion
 with st.sidebar:
-    st.header("1. Data Ingestion")
+    st.header("Data Ingestion")
     st.info("Upload documents to store them in Azure Blob and index them in AI Search.")
     uploaded_file = st.file_uploader("Upload a PDF", type="pdf")
     if st.button("Upload & Index"):
