@@ -108,7 +108,7 @@ class AzureRAGOrchestrator:
 
 # 2. STREAMLIT UI
 st.set_page_config(page_title="Azure AI RAG", page_icon="☁️", layout="wide")
-st.title("🤖 Azure Naive RAG Assistant")
+st.title("Sikich Assistant")
 
 if "orchestrator" not in st.session_state:
     try:
@@ -131,7 +131,7 @@ with st.sidebar:
             st.warning("Please upload a file first.")
 
 # Main Chat Interface
-st.header("2. Chat with your Data")
+st.header("Chat")
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
