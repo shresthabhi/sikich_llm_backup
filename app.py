@@ -1,154 +1,263 @@
+"""Sikich Assistant - Streamlit UI (UI-ONLY CODE)"""
+
 import os
 import streamlit as st
+import pandas as pd
 from dotenv import load_dotenv
-from azure.storage.blob import BlobServiceClient
-from langchain_openai import AzureOpenAIEmbeddings, AzureChatOpenAI
-from langchain_community.vectorstores import AzureSearch
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_classic.prompts import PromptTemplate
-import tempfile
+from core.orchestrator import EnhancedAzureRAGOrchestrator
 
-# 1. SETUP & INITIALIZATION
+# Load environment variables
 load_dotenv()
 
-class AzureRAGOrchestrator:
-    def __init__(self):
-        # Initialize Azure OpenAI Embeddings
-        # Using a more recent stable API version
-        self.embeddings = AzureOpenAIEmbeddings(
-            azure_deployment=os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT"),
-            azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
-            api_key=os.getenv("AZURE_OPENAI_API_KEY"),
-            openai_api_version="2024-02-01"
-        )
+# Page configuration
+st.set_page_config(page_title="Sikich Assistant", page_icon="☁️", layout="wide")
 
-        # Initialize Azure AI Search (Vector DB)
-        # We use fields specifically to support standard RAG schemas
-        self.vector_store = AzureSearch(
-            azure_search_endpoint=os.getenv("AZURE_SEARCH_ENDPOINT"),
-            azure_search_key=os.getenv("AZURE_SEARCH_KEY"),
-            index_name=os.getenv("AZURE_SEARCH_INDEX_NAME"),
-            embedding_function=self.embeddings.embed_query,
-        )
-
-        # Initialize LLM (The "Generator")
-        self.llm = AzureChatOpenAI(
-            azure_deployment=os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT"),
-            api_version="2024-02-01",
-            azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
-            api_key=os.getenv("AZURE_OPENAI_API_KEY"),
-            temperature=0
-        )
-
-    def ingest_and_index(self, uploaded_file):
-        """
-        INGESTION PROCESS: 
-        1. Save to Temp -> 2. Upload to Blob -> 3. Load & Split -> 4. Vectorize & Index
-        """
-        try:
-            # A. Upload to Azure Blob Storage
-            blob_service_client = BlobServiceClient.from_connection_string(os.getenv("AZURE_STORAGE_CONNECTION_STRING"))
-            container_name = os.getenv("AZURE_STORAGE_CONTAINER")
-            blob_client = blob_service_client.get_blob_client(container=container_name, blob=uploaded_file.name)
-            
-            uploaded_file.seek(0)
-            blob_client.upload_blob(uploaded_file, overwrite=True)
-
-            # B. Document Processing
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                tmp_file.write(uploaded_file.getvalue())
-                tmp_path = tmp_file.name
-
-            loader = PyPDFLoader(tmp_path)
-            documents = loader.load()
-            
-            # Chunking strategy
-            text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
-            chunks = text_splitter.split_documents(documents)
-
-            # C. Update Vector DB
-            self.vector_store.add_documents(documents=chunks)
-            
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-            return len(chunks)
-        except Exception as e:
-            st.error(f"Ingestion failed: {str(e)}")
-            return 0
-
-    def ask(self, query):
-        """
-        RETRIEVAL & GENERATION:
-        1. Query -> 2. Vector Search -> 3. Context Retrieval -> 4. LLM Generation
-        """
-        # Retrieve relevant documents using similarity search
-        # Note: Using similarity_search directly to avoid as_retriever() bug in langchain_community
-        docs = self.vector_store.similarity_search(query, k=3)
-
-        # Build context from retrieved documents
-        context = "\n\n".join([doc.page_content for doc in docs])
-
-        # Create the prompt
-        template = """You are a professional assistant. Use the following context to answer the question.
-        If you don't know the answer, say you don't know.
-
-        Context: {context}
-
-        Question: {question}
-
-        Answer:"""
-
-        prompt = PromptTemplate.from_template(template)
-        formatted_prompt = prompt.format(context=context, question=query)
-
-        # Get response from LLM
-        response = self.llm.invoke(formatted_prompt)
-        return response.content
-
-# 2. STREAMLIT UI
-st.set_page_config(page_title="Azure AI RAG", page_icon="☁️", layout="wide")
-st.title("Sikich Assistant")
-
+# Initialize orchestrator (business logic)
 if "orchestrator" not in st.session_state:
     try:
-        st.session_state.orchestrator = AzureRAGOrchestrator()
+        st.session_state.orchestrator = EnhancedAzureRAGOrchestrator()
     except Exception as e:
         st.error(f"Failed to initialize orchestrator. Check your .env file. Error: {e}")
 
-# Sidebar for Ingestion
-with st.sidebar:
-    st.header("Data Ingestion")
-    st.info("Upload documents to store them in Azure Blob and index them in AI Search.")
-    uploaded_file = st.file_uploader("Upload a PDF", type="pdf")
-    if st.button("Upload & Index"):
-        if uploaded_file and "orchestrator" in st.session_state:
-            with st.spinner("Processing document..."):
-                num_chunks = st.session_state.orchestrator.ingest_and_index(uploaded_file)
-                if num_chunks > 0:
-                    st.success(f"Successfully indexed {num_chunks} chunks!")
-        else:
-            st.warning("Please upload a file first.")
-
-# Main Chat Interface
-st.header("Chat")
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+# =============================================================================
+# SIDEBAR: File Upload & Ingestion
+# =============================================================================
+with st.sidebar:
+    st.header("📤 Data Ingestion")
+    st.info("Upload documents to store them in Azure Blob and index them in AI Search.")
 
-if prompt := st.chat_input("Ask a question about your uploaded documents"):
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
+    # Multi-file uploader
+    uploaded_files = st.file_uploader(
+        "Upload documents",
+        type=['pdf', 'docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls', 'txt', 'md', 'png', 'jpg', 'jpeg'],
+        accept_multiple_files=True,
+        help="Supported formats: PDF, Word, Excel, PowerPoint, Images, Text"
+    )
 
-    with st.chat_message("assistant"):
-        if "orchestrator" in st.session_state:
-            with st.spinner("Searching and generating..."):
-                response = st.session_state.orchestrator.ask(prompt)
-                st.markdown(response)
-                st.session_state.messages.append({"role": "assistant", "content": response})
+    # Tags input
+    tags_input = st.text_input(
+        "Add tags (comma-separated)",
+        placeholder="e.g., quarterly-report, 2024, finance",
+        help="Add tags to organize your documents"
+    )
+    tags = [t.strip() for t in tags_input.split(',') if t.strip()]
+
+    # Upload button
+    if st.button("Upload & Index", type="primary"):
+        if uploaded_files and "orchestrator" in st.session_state:
+            # Create progress bar and status text
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+
+            # Process log container
+            with st.expander("📋 Detailed Process Log", expanded=True):
+                log_container = st.container()
+                process_logs = []
+
+            # Progress callback function
+            def update_progress(current, total, message):
+                progress = current / total
+                progress_bar.progress(progress)
+                status_text.text(f"⏳ [{current}/{total}] {message}")
+
+                # Add to detailed log
+                import datetime
+                timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+                process_logs.append(f"[{timestamp}] {message}")
+
+                # Update log display
+                with log_container:
+                    st.text("\n".join(process_logs[-10:]))  # Show last 10 entries
+
+            # Call orchestrator with progress callback
+            results = st.session_state.orchestrator.ingest_and_index(
+                uploaded_files,
+                tags,
+                progress_callback=update_progress
+            )
+
+            # Clear progress indicators
+            progress_bar.empty()
+            status_text.empty()
+
+            # Handle duplicates (UI logic)
+            if results['duplicates']:
+                st.warning(f"⚠️ Found {len(results['duplicates'])} duplicate file(s)")
+
+                for dup in results['duplicates']:
+                    with st.expander(f"Duplicate: {dup['filename']}", expanded=True):
+                        existing_meta = dup['existing_metadata']
+                        st.info(f"""
+                        **Already uploaded:**
+                        - Date: {existing_meta['upload_timestamp'][:10]}
+                        - Size: {existing_meta['file_size'] / 1024:.2f} KB
+                        - Tags: {', '.join(existing_meta.get('tags', ['None']))}
+                        """)
+
+                        action = st.radio(
+                            "What would you like to do?",
+                            ["Skip (recommended)", "Update tags only", "Force re-index"],
+                            key=f"dup_action_{dup['filename']}",
+                            help="Skip: Don't re-upload | Update tags: Just add new tags | Force: Re-index the file"
+                        )
+
+                        if st.button("Apply", key=f"apply_{dup['filename']}"):
+                            # Process user choice through orchestrator
+                            action_key = action.lower().split()[0]
+                            dup_result = st.session_state.orchestrator.process_single_duplicate(
+                                dup['file'],
+                                existing_meta['file_hash'],
+                                action_key,
+                                tags
+                            )
+                            st.success(dup_result['message'])
+                            st.rerun()
+
+            # Show results (UI logic)
+            if results['processed'] > 0:
+                st.success(f"✅ Successfully processed: {results['processed']} file(s)")
+            if results['failed'] > 0:
+                st.error(f"❌ Failed: {results['failed']} file(s)")
+                with st.expander("Error Details"):
+                    for detail in results['details']:
+                        if '❌' in detail:
+                            st.text(detail)
         else:
-            st.error("Orchestrator not initialized. Fix environment variables. (.env)")
+            st.warning("Please upload at least one file first.")
+
+# =============================================================================
+# MAIN AREA: Tabs for Chat and File Management
+# =============================================================================
+tab1, tab2 = st.tabs(["💬 Chat", "📁 File Management"])
+
+# -----------------------------------------------------------------------------
+# TAB 1: Chat Interface
+# -----------------------------------------------------------------------------
+with tab1:
+    st.title("Sikich Assistant")
+
+    # Display chat history
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+
+            # Show sources if available
+            if "sources" in message and message["sources"]:
+                with st.expander("📚 Sources"):
+                    for i, source in enumerate(message["sources"], 1):
+                        st.markdown(f"**Source {i}:** {source['filename']} (Page {source['page']})")
+                        st.caption(source['snippet'])
+                        if i < len(message["sources"]):
+                            st.divider()
+
+    # Chat input
+    if prompt := st.chat_input("Ask a question about your documents"):
+        # Add user message
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+
+        # Get response from orchestrator (business logic)
+        with st.chat_message("assistant"):
+            if "orchestrator" in st.session_state:
+                with st.spinner("Searching and generating..."):
+                    # Business logic call
+                    answer, sources = st.session_state.orchestrator.ask(prompt)
+
+                    # Display (UI logic)
+                    st.markdown(answer)
+
+                    if sources:
+                        with st.expander("📚 Sources"):
+                            for i, source in enumerate(sources, 1):
+                                st.markdown(f"**Source {i}:** {source['filename']} (Page {source['page']})")
+                                st.caption(source['snippet'])
+                                if i < len(sources):
+                                    st.divider()
+
+                    # Save to history
+                    st.session_state.messages.append({
+                        "role": "assistant",
+                        "content": answer,
+                        "sources": sources
+                    })
+            else:
+                st.error("Orchestrator not initialized. Fix environment variables (.env)")
+
+# -----------------------------------------------------------------------------
+# TAB 2: File Management
+# -----------------------------------------------------------------------------
+with tab2:
+    st.title("File Management")
+
+    if "orchestrator" not in st.session_state:
+        st.error("Orchestrator not initialized.")
+    else:
+        # Get all files from orchestrator
+        all_files = st.session_state.orchestrator.list_files()
+
+        if not all_files:
+            st.info("No files uploaded yet. Upload files using the sidebar.")
+        else:
+            # Extract unique tags for filter
+            all_tags = set()
+            for f in all_files:
+                all_tags.update(f.get('tags', []))
+
+            # Tag filter (UI logic)
+            if all_tags:
+                selected_tags = st.multiselect(
+                    "Filter by tags",
+                    sorted(all_tags),
+                    help="Select tags to filter files"
+                )
+            else:
+                selected_tags = []
+
+            # Get filtered files from orchestrator
+            files = st.session_state.orchestrator.list_files(tags=selected_tags) if selected_tags else all_files
+
+            # Display files table (UI logic)
+            if files:
+                st.subheader(f"Uploaded Files ({len(files)})")
+
+                # Create DataFrame for display
+                df = pd.DataFrame([{
+                    'Filename': f['original_filename'],
+                    'Size (KB)': f"{f['file_size'] / 1024:.2f}",
+                    'Type': f['file_type'],
+                    'Uploaded': f['upload_timestamp'][:10],
+                    'Tags': ', '.join(f.get('tags', [])) or 'None',
+                    'Hash': f['file_hash'][:8] + '...'
+                } for f in files])
+
+                st.dataframe(df, use_container_width=True, hide_index=True)
+
+                # Delete functionality (UI logic + orchestrator call)
+                st.subheader("Delete File")
+
+                file_to_delete = st.selectbox(
+                    "Select file to delete",
+                    options=[f['file_hash'] for f in files],
+                    format_func=lambda h: next(f['original_filename'] for f in files if f['file_hash'] == h),
+                    help="This will remove the file from blob storage, vector index, and metadata"
+                )
+
+                col1, col2 = st.columns([1, 4])
+                with col1:
+                    if st.button("🗑️ Delete Selected File", type="primary"):
+                        try:
+                            # Business logic in orchestrator
+                            st.session_state.orchestrator.delete_file(file_to_delete)
+                            st.success("File deleted successfully!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Failed to delete: {str(e)}")
+
+                with col2:
+                    st.caption("⚠️ This action cannot be undone")
+            else:
+                st.info(f"No files match the selected tags: {', '.join(selected_tags)}")
