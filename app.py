@@ -12,6 +12,74 @@ load_dotenv()
 # Page configuration
 st.set_page_config(page_title="Sikich Assistant", page_icon="☁️", layout="wide")
 
+# Custom CSS to fix chat input at bottom
+st.markdown("""
+<style>
+    /* Fix chat input at the bottom of the viewport */
+    .stChatInput {
+        position: fixed !important;
+        bottom: 0 !important;
+        left: 21rem !important;  /* Start after sidebar */
+        right: 0 !important;
+        z-index: 1000 !important;
+        background: var(--background-color) !important;
+        padding: 1rem 0 !important;
+        border-top: 1px solid var(--secondary-background-color) !important;
+        box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.1) !important;
+    }
+
+    /* Light mode specific */
+    [data-theme="light"] .stChatInput {
+        background: white !important;
+        border-top: 1px solid #e0e0e0 !important;
+    }
+
+    /* Dark mode specific */
+    [data-theme="dark"] .stChatInput {
+        background: #0e1117 !important;
+        border-top: 1px solid #262730 !important;
+    }
+
+    /* Add padding to main content to prevent overlap with fixed input */
+    .main .block-container {
+        padding-bottom: 120px !important;
+    }
+
+    /* Ensure chat messages container has proper scrolling */
+    section[data-testid="stVerticalBlock"] > div:has(.stChatMessage) {
+        max-height: calc(100vh - 300px) !important;
+        overflow-y: auto !important;
+    }
+
+    /* When sidebar is collapsed, extend to full width */
+    [data-testid="collapsedControl"] ~ .main .stChatInput {
+        left: 0 !important;
+    }
+
+    /* Mobile responsive */
+    @media (max-width: 768px) {
+        .stChatInput {
+            left: 0 !important;  /* Full width on mobile */
+        }
+
+        .main .block-container {
+            padding-bottom: 140px !important;
+        }
+    }
+
+    /* Smooth scrolling for chat container */
+    .stChatMessage {
+        scroll-behavior: smooth !important;
+    }
+
+    /* Improve chat input focus state */
+    .stChatInput input:focus {
+        border-color: #FF4B4B !important;
+        box-shadow: 0 0 0 0.2rem rgba(255, 75, 75, 0.25) !important;
+    }
+</style>
+""", unsafe_allow_html=True)
+
 # Initialize orchestrator (business logic)
 if "orchestrator" not in st.session_state:
     try:
@@ -21,6 +89,18 @@ if "orchestrator" not in st.session_state:
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+
+# Initialize duplicate handling state
+if "pending_duplicates" not in st.session_state:
+    st.session_state.pending_duplicates = []
+if "duplicate_tags" not in st.session_state:
+    st.session_state.duplicate_tags = []
+
+# Initialize upload cancellation state
+if "cancel_upload" not in st.session_state:
+    st.session_state.cancel_upload = False
+if "upload_in_progress" not in st.session_state:
+    st.session_state.upload_in_progress = False
 
 # =============================================================================
 # SIDEBAR: File Upload & Ingestion
@@ -45,9 +125,24 @@ with st.sidebar:
     )
     tags = [t.strip() for t in tags_input.split(',') if t.strip()]
 
-    # Upload button
-    if st.button("Upload & Index", type="primary"):
+    # Upload button and stop button
+    col1, col2 = st.columns([3, 1])
+
+    with col1:
+        upload_clicked = st.button("Upload & Index", type="primary", disabled=st.session_state.upload_in_progress)
+
+    with col2:
+        if st.session_state.upload_in_progress:
+            if st.button("⏹️ Stop", type="secondary"):
+                st.session_state.cancel_upload = True
+                st.warning("Cancelling upload...")
+
+    if upload_clicked:
         if uploaded_files and "orchestrator" in st.session_state:
+            # Reset cancellation flag and set upload in progress
+            st.session_state.cancel_upload = False
+            st.session_state.upload_in_progress = True
+
             # Create progress bar and status text
             progress_bar = st.progress(0)
             status_text = st.empty()
@@ -57,8 +152,18 @@ with st.sidebar:
                 log_container = st.container()
                 process_logs = []
 
-            # Progress callback function
+            # Stop button placeholder
+            stop_button_placeholder = st.empty()
+
+            # Progress callback function with cancellation check
             def update_progress(current, total, message):
+                # Check if cancellation requested
+                if st.session_state.cancel_upload:
+                    process_logs.append(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] ⚠️ Upload cancelled by user")
+                    with log_container:
+                        st.text("\n".join(process_logs[-10:]))
+                    return False  # Signal cancellation
+
                 progress = current / total
                 progress_bar.progress(progress)
                 status_text.text(f"⏳ [{current}/{total}] {message}")
@@ -70,7 +175,9 @@ with st.sidebar:
 
                 # Update log display
                 with log_container:
-                    st.text("\n".join(process_logs[-10:]))  # Show last 10 entries
+                    st.text("\n".join(process_logs[-10:]))
+
+                return True  # Continue processing
 
             # Call orchestrator with progress callback
             results = st.session_state.orchestrator.ingest_and_index(
@@ -79,54 +186,108 @@ with st.sidebar:
                 progress_callback=update_progress
             )
 
+            # Clear upload in progress flag
+            st.session_state.upload_in_progress = False
+
             # Clear progress indicators
             progress_bar.empty()
             status_text.empty()
+            stop_button_placeholder.empty()
 
-            # Handle duplicates (UI logic)
-            if results['duplicates']:
-                st.warning(f"⚠️ Found {len(results['duplicates'])} duplicate file(s)")
+            # Check if upload was cancelled
+            if st.session_state.cancel_upload:
+                st.warning(f"⚠️ Upload cancelled. Processed: {results['processed']}, Failed: {results['failed']}, Partial files cleaned up.")
+                st.session_state.cancel_upload = False  # Reset flag
+            else:
+                # Store duplicates in session state for handling outside button block
+                if results['duplicates']:
+                    st.session_state.pending_duplicates = results['duplicates']
+                    st.session_state.duplicate_tags = tags
+                    st.warning(f"⚠️ Found {len(results['duplicates'])} duplicate file(s). Please review below.")
 
-                for dup in results['duplicates']:
-                    with st.expander(f"Duplicate: {dup['filename']}", expanded=True):
-                        existing_meta = dup['existing_metadata']
-                        st.info(f"""
-                        **Already uploaded:**
-                        - Date: {existing_meta['upload_timestamp'][:10]}
-                        - Size: {existing_meta['file_size'] / 1024:.2f} KB
-                        - Tags: {', '.join(existing_meta.get('tags', ['None']))}
-                        """)
+                # Show results (UI logic)
+                if results['processed'] > 0:
+                    st.success(f"✅ Successfully processed: {results['processed']} file(s)")
+                if results['failed'] > 0:
+                    st.error(f"❌ Failed: {results['failed']} file(s)")
+                    with st.expander("Error Details"):
+                        for detail in results['details']:
+                            if '❌' in detail:
+                                st.text(detail)
+        else:
+            st.warning("Please upload at least one file first.")
 
-                        action = st.radio(
-                            "What would you like to do?",
-                            ["Skip (recommended)", "Update tags only", "Force re-index"],
-                            key=f"dup_action_{dup['filename']}",
-                            help="Skip: Don't re-upload | Update tags: Just add new tags | Force: Re-index the file"
-                        )
+    # Handle pending duplicates (OUTSIDE upload button block)
+    if st.session_state.pending_duplicates:
+        st.divider()
+        st.subheader("📋 Duplicate Files Detected")
+        st.info(f"Found {len(st.session_state.pending_duplicates)} duplicate file(s). Choose an action for each:")
 
-                        if st.button("Apply", key=f"apply_{dup['filename']}"):
-                            # Process user choice through orchestrator
-                            action_key = action.lower().split()[0]
+        for idx, dup in enumerate(st.session_state.pending_duplicates):
+            with st.expander(f"🔄 {dup['filename']}", expanded=True):
+                existing_meta = dup['existing_metadata']
+
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.markdown("**Current File Info:**")
+                    st.caption(f"Date: {existing_meta['upload_timestamp'][:10]}")
+                    st.caption(f"Size: {existing_meta['file_size'] / 1024:.2f} KB")
+                with col2:
+                    st.markdown("**Tags:**")
+                    st.caption(', '.join(existing_meta.get('tags', ['None'])))
+
+                action = st.radio(
+                    "What would you like to do?",
+                    ["Skip (recommended)", "Update tags only", "Force re-index"],
+                    key=f"dup_action_{idx}_{dup['filename']}",
+                    help="Skip: Don't re-upload | Update tags: Add new tags to existing file | Force: Delete and re-index the file"
+                )
+
+                col1, col2 = st.columns([1, 3])
+                with col1:
+                    if st.button("✅ Apply", key=f"apply_{idx}_{dup['filename']}", type="primary"):
+                        # Process user choice through orchestrator
+                        action_key = action.lower().split()[0]
+
+                        with st.spinner(f"Processing {dup['filename']}..."):
                             dup_result = st.session_state.orchestrator.process_single_duplicate(
                                 dup['file'],
                                 existing_meta['file_hash'],
                                 action_key,
-                                tags
+                                st.session_state.duplicate_tags
                             )
-                            st.success(dup_result['message'])
-                            st.rerun()
 
-            # Show results (UI logic)
-            if results['processed'] > 0:
-                st.success(f"✅ Successfully processed: {results['processed']} file(s)")
-            if results['failed'] > 0:
-                st.error(f"❌ Failed: {results['failed']} file(s)")
-                with st.expander("Error Details"):
-                    for detail in results['details']:
-                        if '❌' in detail:
-                            st.text(detail)
-        else:
-            st.warning("Please upload at least one file first.")
+                        st.success(dup_result['message'])
+
+                        # Remove this duplicate from pending list
+                        st.session_state.pending_duplicates.pop(idx)
+
+                        # If no more duplicates, clear the session state
+                        if not st.session_state.pending_duplicates:
+                            st.session_state.pending_duplicates = []
+                            st.session_state.duplicate_tags = []
+
+                        st.rerun()
+
+                with col2:
+                    if st.button("⏭️ Skip", key=f"skip_{idx}_{dup['filename']}"):
+                        # Remove this duplicate from pending list without processing
+                        st.session_state.pending_duplicates.pop(idx)
+
+                        # If no more duplicates, clear the session state
+                        if not st.session_state.pending_duplicates:
+                            st.session_state.pending_duplicates = []
+                            st.session_state.duplicate_tags = []
+
+                        st.info(f"Skipped {dup['filename']}")
+                        st.rerun()
+
+        # Button to clear all duplicates
+        if st.button("🗑️ Clear All Duplicates", type="secondary"):
+            st.session_state.pending_duplicates = []
+            st.session_state.duplicate_tags = []
+            st.info("All duplicate notifications cleared.")
+            st.rerun()
 
 # =============================================================================
 # MAIN AREA: Tabs for Chat and File Management
@@ -139,21 +300,25 @@ tab1, tab2 = st.tabs(["💬 Chat", "📁 File Management"])
 with tab1:
     st.title("Sikich Assistant")
 
-    # Display chat history
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+    # Chat messages container with scrolling
+    chat_container = st.container()
 
-            # Show sources if available
-            if "sources" in message and message["sources"]:
-                with st.expander("📚 Sources"):
-                    for i, source in enumerate(message["sources"], 1):
-                        st.markdown(f"**Source {i}:** {source['filename']} (Page {source['page']})")
-                        st.caption(source['snippet'])
-                        if i < len(message["sources"]):
-                            st.divider()
+    with chat_container:
+        # Display chat history
+        for message in st.session_state.messages:
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
 
-    # Chat input
+                # Show sources if available
+                if "sources" in message and message["sources"]:
+                    with st.expander("📚 Sources"):
+                        for i, source in enumerate(message["sources"], 1):
+                            st.markdown(f"**Source {i}:** {source['filename']} (Page {source['page']})")
+                            st.caption(source['snippet'])
+                            if i < len(message["sources"]):
+                                st.divider()
+
+    # Chat input (will be fixed at bottom via CSS)
     if prompt := st.chat_input("Ask a question about your documents"):
         # Add user message
         st.session_state.messages.append({"role": "user", "content": prompt})

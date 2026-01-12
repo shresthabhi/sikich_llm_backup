@@ -14,6 +14,7 @@ from langchain_classic.prompts import PromptTemplate
 from .metadata_manager import FileMetadataManager
 from .file_processor import MultiFormatProcessor
 from .deduplication import DeduplicationService
+from .logger import setup_logger
 
 
 class EnhancedAzureRAGOrchestrator:
@@ -21,6 +22,10 @@ class EnhancedAzureRAGOrchestrator:
 
     def __init__(self):
         """Initialize all Azure services and processing components"""
+
+        # Initialize logger
+        self.logger = setup_logger("orchestrator")
+        self.logger.info("Initializing EnhancedAzureRAGOrchestrator")
 
         # Initialize Azure OpenAI Embeddings
         self.embeddings = AzureOpenAIEmbeddings(
@@ -83,6 +88,9 @@ class EnhancedAzureRAGOrchestrator:
                 'duplicates': List[Dict]  # Files that need user decision
             }
         """
+        self.logger.info(f"Starting ingest_and_index for {len(uploaded_files) if isinstance(uploaded_files, list) else 1} file(s)")
+        self.logger.debug(f"Tags provided: {tags}")
+
         results = {
             'processed': 0,
             'skipped': 0,
@@ -96,25 +104,39 @@ class EnhancedAzureRAGOrchestrator:
             uploaded_files = [uploaded_files]
 
         total_files = len(uploaded_files)
+        self.logger.info(f"Processing {total_files} file(s)")
 
         for idx, file in enumerate(uploaded_files, 1):
             if file is None:
                 continue
 
-            # Progress update
+            # Progress update with cancellation check
             if progress_callback:
-                progress_callback(idx, total_files, f"Processing {file.name}...")
+                should_continue = progress_callback(idx, total_files, f"Processing {file.name}...")
+                if should_continue is False:
+                    self.logger.warning(f"Upload cancelled by user at file {idx}/{total_files}")
+                    results['details'].append(f"⚠️ Upload cancelled after processing {idx-1}/{total_files} files")
+                    break  # Exit loop on cancellation
 
             # 1. Calculate hash
             if progress_callback:
-                progress_callback(idx, total_files, f"Calculating hash for {file.name}...")
+                should_continue = progress_callback(idx, total_files, f"Calculating hash for {file.name}...")
+                if should_continue is False:
+                    self.logger.warning("Upload cancelled during hash calculation")
+                    break
+            self.logger.debug(f"[{idx}/{total_files}] Calculating hash for {file.name}")
             file_hash = self.dedup_service.calculate_hash(file.getvalue())
+            self.logger.debug(f"File hash: {file_hash[:16]}...")
 
             # 2. Check duplicates (return info to UI, don't handle UI here)
             if progress_callback:
-                progress_callback(idx, total_files, f"Checking for duplicates: {file.name}...")
+                should_continue = progress_callback(idx, total_files, f"Checking for duplicates: {file.name}...")
+                if should_continue is False:
+                    self.logger.warning("Upload cancelled during duplicate check")
+                    break
             is_dup, existing = self.dedup_service.check_duplicate(file_hash)
             if is_dup:
+                self.logger.warning(f"Duplicate detected: {file.name} (hash: {file_hash[:16]}...)")
                 results['duplicates'].append({
                     'file': file,
                     'filename': file.name,
@@ -132,29 +154,60 @@ class EnhancedAzureRAGOrchestrator:
 
                 # 4. Detect file type
                 if progress_callback:
-                    progress_callback(idx, total_files, f"Detecting file type: {file.name}...")
+                    should_continue = progress_callback(idx, total_files, f"Detecting file type: {file.name}...")
+                    if should_continue is False:
+                        break
                 file_type = self.file_processor.detect_file_type(file.name, file.getvalue())
+                self.logger.info(f"[{idx}/{total_files}] Detected file type: {file_type} for {file.name}")
 
                 # 5. Auto-convert if unsupported
                 if not self.file_processor.is_supported(file_type):
+                    self.logger.warning(f"Unsupported file type {file_type}, attempting conversion for {file.name}")
                     try:
                         tmp_path = self.file_processor.convert_to_pdf(tmp_path, file_type)
                         file_type = 'pdf'
+                        self.logger.info(f"Successfully converted {file.name} to PDF")
                     except Exception as e:
+                        self.logger.error(f"Failed to convert {file.name}: {str(e)}")
                         results['failed'] += 1
                         results['details'].append(f"❌ {file.name}: Unsupported format ({file_type})")
                         continue
 
                 # 6. Upload to Blob Storage
                 if progress_callback:
-                    progress_callback(idx, total_files, f"Uploading to Azure Blob: {file.name}...")
+                    should_continue = progress_callback(idx, total_files, f"Uploading to Azure Blob: {file.name}...")
+                    if should_continue is False:
+                        # Cleanup: Delete temp file before breaking
+                        if tmp_path and os.path.exists(tmp_path):
+                            try:
+                                os.remove(tmp_path)
+                            except:
+                                pass
+                        break
                 blob_name = f"{file_hash}_{file.name}"
+                self.logger.debug(f"Uploading {file.name} to blob storage as {blob_name}")
                 self._upload_to_blob(file, blob_name)
+                self.logger.info(f"Successfully uploaded {file.name} to blob storage")
 
                 # 7. Load document with appropriate loader
                 if progress_callback:
-                    progress_callback(idx, total_files, f"Loading document: {file.name}...")
+                    should_continue = progress_callback(idx, total_files, f"Loading document: {file.name}...")
+                    if should_continue is False:
+                        # Cleanup: Delete blob and temp file
+                        try:
+                            blob_client = self.blob_service.get_blob_client(container=self.container_name, blob=blob_name)
+                            blob_client.delete_blob()
+                        except:
+                            pass
+                        if tmp_path and os.path.exists(tmp_path):
+                            try:
+                                os.remove(tmp_path)
+                            except:
+                                pass
+                        break
+                self.logger.debug(f"Loading document {file.name} using {file_type} loader")
                 documents = self.file_processor.load_document(tmp_path, file_type)
+                self.logger.info(f"Loaded {len(documents)} document(s) from {file.name}")
 
                 # 8. Add metadata to chunks
                 chunk_ids = []
@@ -167,19 +220,42 @@ class EnhancedAzureRAGOrchestrator:
                         'upload_timestamp': datetime.utcnow().isoformat()
                     })
                     chunk_ids.append(doc_id)
+                self.logger.debug(f"Generated {len(chunk_ids)} document IDs for {file.name}")
 
                 # 9. Chunk and index
                 if progress_callback:
-                    progress_callback(idx, total_files, f"Chunking text: {file.name}...")
+                    should_continue = progress_callback(idx, total_files, f"Chunking text: {file.name}...")
+                    if should_continue is False:
+                        # Cleanup partial upload
+                        try:
+                            blob_client = self.blob_service.get_blob_client(container=self.container_name, blob=blob_name)
+                            blob_client.delete_blob()
+                        except:
+                            pass
+                        break
                 chunks = self.text_splitter.split_documents(documents)
+                self.logger.info(f"Split {file.name} into {len(chunks)} chunks")
 
                 if progress_callback:
-                    progress_callback(idx, total_files, f"Indexing {len(chunks)} chunks: {file.name}...")
+                    should_continue = progress_callback(idx, total_files, f"Indexing {len(chunks)} chunks: {file.name}...")
+                    if should_continue is False:
+                        # Cleanup partial upload
+                        try:
+                            blob_client = self.blob_service.get_blob_client(container=self.container_name, blob=blob_name)
+                            blob_client.delete_blob()
+                        except:
+                            pass
+                        break
+                self.logger.debug(f"Adding {len(chunks)} chunks to vector store")
                 self.vector_store.add_documents(chunks)
+                self.logger.info(f"Successfully indexed {len(chunks)} chunks for {file.name}")
 
                 # 10. Save metadata
                 if progress_callback:
-                    progress_callback(idx, total_files, f"Saving metadata: {file.name}...")
+                    should_continue = progress_callback(idx, total_files, f"Saving metadata: {file.name}...")
+                    # Note: Even if cancelled here, we complete metadata save since file is already indexed
+                    # This prevents orphaned chunks in vector store
+                self.logger.debug(f"Saving metadata for {file.name}")
                 self.metadata_manager.save_metadata({
                     'file_hash': file_hash,
                     'original_filename': file.name,
@@ -191,11 +267,14 @@ class EnhancedAzureRAGOrchestrator:
                     'status': 'indexed',
                     'upload_timestamp': datetime.utcnow().isoformat()
                 })
+                self.logger.info(f"Metadata saved for {file.name}")
 
                 results['processed'] += 1
                 results['details'].append(f"✅ {file.name}: Successfully indexed ({len(chunks)} chunks)")
+                self.logger.info(f"[{idx}/{total_files}] ✅ Successfully processed {file.name}")
 
             except Exception as e:
+                self.logger.error(f"[{idx}/{total_files}] ❌ Error processing {file.name}: {str(e)}", exc_info=True)
                 results['failed'] += 1
                 results['details'].append(f"❌ {file.name}: {str(e)}")
 
@@ -204,9 +283,16 @@ class EnhancedAzureRAGOrchestrator:
                 if tmp_path and os.path.exists(tmp_path):
                     try:
                         os.remove(tmp_path)
-                    except:
-                        pass
+                        self.logger.debug(f"Cleaned up temporary file: {tmp_path}")
+                    except Exception as cleanup_error:
+                        self.logger.warning(f"Failed to cleanup temporary file {tmp_path}: {cleanup_error}")
 
+        # Log final summary
+        self.logger.info(
+            f"Ingestion complete. Processed: {results['processed']}, "
+            f"Skipped: {results['skipped']}, Failed: {results['failed']}, "
+            f"Duplicates: {len(results['duplicates'])}"
+        )
         return results
 
     def _upload_to_blob(self, file, blob_name: str) -> str:
@@ -240,11 +326,16 @@ class EnhancedAzureRAGOrchestrator:
             - answer: Generated response string
             - sources: List of source dictionaries with metadata
         """
+        self.logger.info(f"Received query: {query[:100]}...")  # Log first 100 chars
+
         # Retrieve relevant chunks
+        self.logger.debug("Performing similarity search in vector store")
         docs = self.vector_store.similarity_search(query, k=3)
+        self.logger.info(f"Retrieved {len(docs)} relevant documents")
 
         # Build context
         context = "\n\n".join([doc.page_content for doc in docs])
+        self.logger.debug(f"Built context with {len(context)} characters")
 
         # Generate response with enhanced prompt
         template = """You are a professional assistant helping with document analysis.
@@ -259,7 +350,9 @@ Answer:"""
 
         prompt = PromptTemplate.from_template(template)
         formatted_prompt = prompt.format(context=context, question=query)
+        self.logger.debug("Invoking LLM for response generation")
         response = self.llm.invoke(formatted_prompt)
+        self.logger.info(f"Generated response with {len(response.content)} characters")
 
         # Extract sources for display
         sources = [{
@@ -268,6 +361,7 @@ Answer:"""
             'snippet': doc.page_content[:200] + '...' if len(doc.page_content) > 200 else doc.page_content,
             'file_hash': doc.metadata.get('file_hash', '')
         } for doc in docs]
+        self.logger.debug(f"Extracted {len(sources)} sources for display")
 
         return response.content, sources
 
@@ -284,37 +378,52 @@ Answer:"""
         Raises:
             Exception if deletion fails
         """
+        self.logger.info(f"Starting file deletion for hash: {file_hash[:16]}...")
+
         try:
             # 1. Get metadata with chunk IDs
+            self.logger.debug(f"Retrieving metadata for file hash: {file_hash[:16]}...")
             metadata = self.metadata_manager.get_file_by_hash(file_hash)
             if not metadata:
+                self.logger.error(f"File with hash {file_hash[:16]}... not found in metadata")
                 raise ValueError(f"File with hash {file_hash} not found")
+
+            filename = metadata.get('original_filename', 'Unknown')
+            self.logger.info(f"Deleting file: {filename}")
 
             # 2. Delete from vector store
             # Note: Azure Search deletion by custom IDs
+            chunk_count = len(metadata.get('chunk_ids', []))
+            self.logger.info(f"Deleting {chunk_count} chunks from vector store")
             for chunk_id in metadata.get('chunk_ids', []):
                 try:
                     # Attempt to delete by document_id
                     # This may not work with Azure Search's current implementation
                     self.vector_store.delete([chunk_id])
+                    self.logger.debug(f"Deleted chunk: {chunk_id}")
                 except Exception as e:
                     # Fallback: mark for manual cleanup
-                    print(f"Warning: Could not delete chunk {chunk_id}: {e}")
+                    self.logger.warning(f"Could not delete chunk {chunk_id}: {e}")
                     pass
 
             # 3. Delete from blob storage
+            self.logger.debug(f"Deleting blob: {metadata['blob_name']}")
             blob_client = self.blob_service.get_blob_client(
                 container=self.container_name,
                 blob=metadata['blob_name']
             )
             blob_client.delete_blob()
+            self.logger.info(f"Deleted blob: {metadata['blob_name']}")
 
             # 4. Delete metadata
+            self.logger.debug(f"Deleting metadata for file hash: {file_hash[:16]}...")
             self.metadata_manager.delete_file(file_hash)
+            self.logger.info(f"Successfully deleted file: {filename}")
 
             return True
 
         except Exception as e:
+            self.logger.error(f"Failed to delete file {file_hash[:16]}...: {str(e)}", exc_info=True)
             raise Exception(f"Failed to delete file: {str(e)}")
 
     def list_files(self, tags: Optional[List[str]] = None) -> List[Dict]:

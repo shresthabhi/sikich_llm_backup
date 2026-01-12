@@ -13,12 +13,16 @@
     - suggest me some ideas around how uploaded files can be managed? what if someone wants to remove files, what if company only want
     particular set of user to access certain files. 
 
-
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 7. Rag evalution? 
     sample prompt and sample answers
 8. if multiple files are uploading then there should be an option for user to show me 
     a progress bar. - and in details what process is happening
 9. Need to add logger in the code
+10. Need a button to stop the uplpoad process. Ensure partial files are delted
+11. When duplicate file is uploaded the UI prompt the user to chose some optoin, but once the user click on those optoin, the UI reoves everything , leaving the whole process incomplete.
+12. the UI is not in chat format. 
+13. 
 
 

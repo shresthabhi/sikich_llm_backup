@@ -119,7 +119,7 @@ class MultiFormatProcessor:
 
     def _load_word(self, file_path: str) -> List[Document]:
         """
-        Load Word document
+        Load Word document with fallback handling for complex tables
 
         Args:
             file_path: Path to Word file
@@ -132,6 +132,42 @@ class MultiFormatProcessor:
             loader = UnstructuredWordDocumentLoader(file_path)
             documents = loader.load()
             return documents
+        except AttributeError as e:
+            # Handle table parsing errors (e.g., '_Row' object has no attribute 'grid_cols_before')
+            if "'_Row' object has no attribute" in str(e) or "grid_cols_before" in str(e):
+                print(f"Warning: UnstructuredWordDocumentLoader failed with table parsing error. Using fallback method for {file_path}")
+                try:
+                    # Fallback: Use python-docx directly for simple text extraction
+                    from docx import Document as DocxDocument
+                    doc = DocxDocument(file_path)
+
+                    # Extract all text from paragraphs
+                    text_content = []
+                    for para in doc.paragraphs:
+                        if para.text.strip():
+                            text_content.append(para.text)
+
+                    # Extract text from tables
+                    for table in doc.tables:
+                        for row in table.rows:
+                            row_text = []
+                            for cell in row.cells:
+                                if cell.text.strip():
+                                    row_text.append(cell.text.strip())
+                            if row_text:
+                                text_content.append(" | ".join(row_text))
+
+                    full_text = "\n\n".join(text_content)
+
+                    return [Document(
+                        page_content=full_text,
+                        metadata={"source": file_path, "loader": "python-docx-fallback"}
+                    )]
+                except Exception as e2:
+                    raise Exception(f"Failed to load Word document with both loaders. UnstructuredLoader: {e}, python-docx: {e2}")
+            else:
+                # Re-raise if it's a different AttributeError
+                raise Exception(f"Failed to load Word document: {e}")
         except Exception as e:
             raise Exception(f"Failed to load Word document: {e}")
 
