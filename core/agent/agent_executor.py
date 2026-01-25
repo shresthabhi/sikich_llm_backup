@@ -1,0 +1,293 @@
+"""LangGraph-based RAG Agent with multi-step reasoning"""
+
+from typing import TypedDict, Annotated, List, Dict, Any, Optional, Sequence
+import operator
+from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, ToolMessage, SystemMessage
+from langchain_openai import AzureChatOpenAI
+from langgraph.graph import StateGraph, END
+from langgraph.prebuilt import ToolNode
+
+from .tools import ALL_TOOLS, set_orchestrator
+from .prompts import AGENT_SYSTEM_PROMPT
+from ..logger import setup_logger
+
+
+# =============================================================================
+# Agent State Definition
+# =============================================================================
+
+class AgentState(TypedDict):
+    """State for the RAG agent"""
+    messages: Annotated[Sequence[BaseMessage], operator.add]
+    tool_calls_count: int
+    sources: List[Dict[str, Any]]
+
+
+# =============================================================================
+# RAG Agent Class
+# =============================================================================
+
+class RAGAgent:
+    """
+    LangGraph-based RAG Agent with multi-step reasoning and tool usage.
+
+    Features:
+    - Multi-step reasoning for complex queries
+    - Tool calling for search, list, compare, and summarize operations
+    - Self-correction and verification
+    - Source tracking and attribution
+    - Loop prevention (max 5 tool calls)
+    """
+
+    MAX_TOOL_CALLS = 5
+
+    def __init__(self, llm: AzureChatOpenAI, orchestrator):
+        """
+        Initialize the RAG Agent.
+
+        Args:
+            llm: Azure OpenAI chat model
+            orchestrator: EnhancedAzureRAGOrchestrator instance
+        """
+        self.logger = setup_logger("rag_agent")
+        self.logger.info("Initializing RAG Agent")
+
+        self.llm = llm
+        self.orchestrator = orchestrator
+
+        # Set orchestrator for tools to use
+        set_orchestrator(orchestrator)
+
+        # Bind tools to LLM
+        self.llm_with_tools = llm.bind_tools(ALL_TOOLS)
+
+        # Build the agent graph
+        self.graph = self._build_graph()
+
+        self.logger.info("RAG Agent initialized successfully")
+
+    def _build_graph(self) -> StateGraph:
+        """Build the LangGraph workflow"""
+        self.logger.debug("Building agent graph")
+
+        # Create the graph
+        workflow = StateGraph(AgentState)
+
+        # Add nodes
+        workflow.add_node("agent", self._agent_node)
+        workflow.add_node("tools", ToolNode(ALL_TOOLS))
+
+        # Set entry point
+        workflow.set_entry_point("agent")
+
+        # Add conditional edges
+        workflow.add_conditional_edges(
+            "agent",
+            self._should_continue,
+            {
+                "continue": "tools",
+                "end": END
+            }
+        )
+
+        # Add edge from tools back to agent
+        workflow.add_edge("tools", "agent")
+
+        # Compile the graph
+        compiled = workflow.compile()
+        self.logger.debug("Agent graph compiled successfully")
+
+        return compiled
+
+    def _agent_node(self, state: AgentState) -> Dict[str, Any]:
+        """
+        Agent node that decides whether to use tools or respond.
+
+        Args:
+            state: Current agent state
+
+        Returns:
+            Updated state with new messages
+        """
+        messages = state["messages"]
+        tool_calls_count = state.get("tool_calls_count", 0)
+
+        self.logger.debug(f"Agent node invoked. Tool calls so far: {tool_calls_count}")
+
+        # Add system message if this is the first call
+        if not any(isinstance(m, SystemMessage) for m in messages):
+            messages = [SystemMessage(content=AGENT_SYSTEM_PROMPT)] + list(messages)
+
+        # Invoke LLM with tools
+        response = self.llm_with_tools.invoke(messages)
+
+        self.logger.debug(f"LLM response: has_tool_calls={bool(response.tool_calls)}")
+
+        return {"messages": [response]}
+
+    def _should_continue(self, state: AgentState) -> str:
+        """
+        Determine if the agent should continue with tool execution or end.
+
+        Args:
+            state: Current agent state
+
+        Returns:
+            "continue" to execute tools, "end" to finish
+        """
+        messages = state["messages"]
+        tool_calls_count = state.get("tool_calls_count", 0)
+        last_message = messages[-1]
+
+        # Check if we've hit the tool call limit
+        if tool_calls_count >= self.MAX_TOOL_CALLS:
+            self.logger.warning(f"Hit max tool calls limit ({self.MAX_TOOL_CALLS})")
+            return "end"
+
+        # Check if the last message has tool calls
+        if hasattr(last_message, "tool_calls") and last_message.tool_calls:
+            self.logger.debug(f"Continuing with {len(last_message.tool_calls)} tool call(s)")
+            return "continue"
+
+        self.logger.debug("No tool calls, ending")
+        return "end"
+
+    def invoke(self, query: str) -> tuple[str, List[Dict[str, Any]]]:
+        """
+        Execute the agent with a user query.
+
+        Args:
+            query: User's question
+
+        Returns:
+            Tuple of (answer, sources)
+        """
+        self.logger.info(f"Agent invoked with query: {query[:100]}...")
+
+        # Initialize state
+        initial_state = {
+            "messages": [HumanMessage(content=query)],
+            "tool_calls_count": 0,
+            "sources": []
+        }
+
+        # Run the graph
+        try:
+            final_state = self.graph.invoke(initial_state)
+        except Exception as e:
+            self.logger.error(f"Agent execution failed: {str(e)}", exc_info=True)
+            return f"I encountered an error while processing your request: {str(e)}", []
+
+        # Extract the final response and sources
+        answer, sources = self._extract_response(final_state)
+
+        self.logger.info(f"Agent completed. Response length: {len(answer)}, Sources: {len(sources)}")
+
+        return answer, sources
+
+    def _extract_response(self, final_state: Dict[str, Any]) -> tuple[str, List[Dict[str, Any]]]:
+        """
+        Extract the final response and sources from the agent state.
+
+        Args:
+            final_state: Final state after graph execution
+
+        Returns:
+            Tuple of (answer, sources)
+        """
+        messages = final_state.get("messages", [])
+        sources = []
+
+        # Get the last AI message as the answer
+        answer = ""
+        for message in reversed(messages):
+            if isinstance(message, AIMessage) and message.content:
+                answer = message.content
+                break
+
+        # Extract sources from tool messages
+        for message in messages:
+            if isinstance(message, ToolMessage):
+                try:
+                    # Parse the tool result
+                    result = message.content
+                    if isinstance(result, str):
+                        import json
+                        try:
+                            result = json.loads(result)
+                        except json.JSONDecodeError:
+                            continue
+
+                    # Extract sources from various tool results
+                    if isinstance(result, dict):
+                        # From search_documents
+                        if 'results' in result:
+                            for r in result['results']:
+                                if r.get('filename') and r.get('file_hash'):
+                                    sources.append({
+                                        'filename': r.get('filename', 'Unknown'),
+                                        'page': r.get('page', 'N/A'),
+                                        'snippet': r.get('content', '')[:200] + '...' if len(r.get('content', '')) > 200 else r.get('content', ''),
+                                        'file_hash': r.get('file_hash', ''),
+                                        'view_url': r.get('view_url')
+                                    })
+
+                        # From compare_documents
+                        if 'sources' in result:
+                            for s in result['sources']:
+                                sources.append({
+                                    'filename': s.get('filename', 'Unknown'),
+                                    'page': s.get('page', 'N/A'),
+                                    'snippet': s.get('snippet', ''),
+                                    'file_hash': s.get('file_hash', ''),
+                                    'view_url': s.get('view_url')
+                                })
+
+                        # From summarize_document or get_file_info
+                        if 'view_url' in result and 'filename' in result:
+                            # Check if this source is already added
+                            existing = [s for s in sources if s.get('file_hash') == result.get('file_hash')]
+                            if not existing:
+                                sources.append({
+                                    'filename': result.get('filename', 'Unknown'),
+                                    'page': 'N/A',
+                                    'snippet': result.get('summary', '')[:200] if result.get('summary') else '',
+                                    'file_hash': result.get('file_hash', ''),
+                                    'view_url': result.get('view_url')
+                                })
+
+                except Exception as e:
+                    self.logger.warning(f"Error extracting sources from tool message: {e}")
+                    continue
+
+        # Deduplicate sources by file_hash and page
+        unique_sources = []
+        seen = set()
+        for s in sources:
+            key = (s.get('file_hash', ''), s.get('page', ''))
+            if key not in seen and s.get('file_hash'):
+                seen.add(key)
+                unique_sources.append(s)
+
+        return answer, unique_sources
+
+    def stream(self, query: str):
+        """
+        Stream the agent execution (for future use with streaming UI).
+
+        Args:
+            query: User's question
+
+        Yields:
+            State updates during execution
+        """
+        self.logger.info(f"Agent streaming started for query: {query[:100]}...")
+
+        initial_state = {
+            "messages": [HumanMessage(content=query)],
+            "tool_calls_count": 0,
+            "sources": []
+        }
+
+        for event in self.graph.stream(initial_state):
+            yield event

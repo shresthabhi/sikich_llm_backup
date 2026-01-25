@@ -1,10 +1,23 @@
 """Sikich Assistant - Streamlit UI (UI-ONLY CODE)"""
 
 import os
+import base64
+import requests
 import streamlit as st
 import pandas as pd
 from dotenv import load_dotenv
 from core.orchestrator import EnhancedAzureRAGOrchestrator
+
+
+@st.cache_data(ttl=300)  # Cache for 5 minutes
+def fetch_pdf_as_base64(url: str) -> str:
+    """Fetch PDF from URL and return as base64 string"""
+    try:
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        return base64.b64encode(response.content).decode('utf-8')
+    except Exception as e:
+        return None
 
 # Load environment variables
 load_dotenv()
@@ -300,6 +313,20 @@ tab1, tab2 = st.tabs(["💬 Chat", "📁 File Management"])
 with tab1:
     st.title("Sikich Assistant")
 
+    # Agent mode toggle
+    col1, col2 = st.columns([3, 1])
+    with col2:
+        agent_mode = st.toggle(
+            "Agent Mode",
+            value=False,
+            help="Enable for complex queries requiring multi-step reasoning, document comparison, or summarization"
+        )
+    with col1:
+        if agent_mode:
+            st.caption("Agent Mode: Multi-step reasoning enabled. Tools: search, compare, summarize, list files")
+        else:
+            st.caption("Simple Q&A: Direct retrieval for quick answers")
+
     # Chat messages container with scrolling
     chat_container = st.container()
 
@@ -315,6 +342,23 @@ with tab1:
                         for i, source in enumerate(message["sources"], 1):
                             st.markdown(f"**Source {i}:** {source['filename']} (Page {source['page']})")
                             st.caption(source['snippet'])
+                            if source.get('view_url'):
+                                with st.expander(f"📄 View PDF - Page {source['page']}", expanded=False):
+                                    # Fetch PDF and embed as base64
+                                    pdf_base64 = fetch_pdf_as_base64(source['view_url'])
+                                    if pdf_base64:
+                                        page_num = source.get('page', 1) or 1
+                                        pdf_display = f'''
+                                        <iframe
+                                            src="data:application/pdf;base64,{pdf_base64}#page={page_num}"
+                                            width="100%"
+                                            height="600px"
+                                            style="border: none;">
+                                        </iframe>
+                                        '''
+                                        st.markdown(pdf_display, unsafe_allow_html=True)
+                                    else:
+                                        st.error("Failed to load PDF")
                             if i < len(message["sources"]):
                                 st.divider()
 
@@ -328,9 +372,13 @@ with tab1:
         # Get response from orchestrator (business logic)
         with st.chat_message("assistant"):
             if "orchestrator" in st.session_state:
-                with st.spinner("Searching and generating..."):
-                    # Business logic call
-                    answer, sources = st.session_state.orchestrator.ask(prompt)
+                spinner_text = "Agent reasoning..." if agent_mode else "Searching and generating..."
+                with st.spinner(spinner_text):
+                    # Business logic call - use agent or simple ask based on toggle
+                    if agent_mode:
+                        answer, sources = st.session_state.orchestrator.ask_agent(prompt)
+                    else:
+                        answer, sources = st.session_state.orchestrator.ask(prompt)
 
                     # Display (UI logic)
                     st.markdown(answer)
@@ -340,6 +388,23 @@ with tab1:
                             for i, source in enumerate(sources, 1):
                                 st.markdown(f"**Source {i}:** {source['filename']} (Page {source['page']})")
                                 st.caption(source['snippet'])
+                                if source.get('view_url'):
+                                    with st.expander(f"📄 View PDF - Page {source['page']}", expanded=False):
+                                        # Fetch PDF and embed as base64
+                                        pdf_base64 = fetch_pdf_as_base64(source['view_url'])
+                                        if pdf_base64:
+                                            page_num = source.get('page', 1) or 1
+                                            pdf_display = f'''
+                                            <iframe
+                                                src="data:application/pdf;base64,{pdf_base64}#page={page_num}"
+                                                width="100%"
+                                                height="600px"
+                                                style="border: none;">
+                                            </iframe>
+                                            '''
+                                            st.markdown(pdf_display, unsafe_allow_html=True)
+                                        else:
+                                            st.error("Failed to load PDF")
                                 if i < len(sources):
                                     st.divider()
 

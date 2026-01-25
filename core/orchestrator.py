@@ -3,9 +3,9 @@
 import os
 import uuid
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Dict, Tuple, Optional
-from azure.storage.blob import BlobServiceClient
+from azure.storage.blob import BlobServiceClient, generate_blob_sas, BlobSasPermissions, ContentSettings
 from langchain_openai import AzureOpenAIEmbeddings, AzureChatOpenAI
 from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -15,6 +15,7 @@ from .metadata_manager import FileMetadataManager
 from .file_processor import MultiFormatProcessor
 from .deduplication import DeduplicationService
 from .logger import setup_logger
+from .agent.agent_executor import RAGAgent
 
 
 class EnhancedAzureRAGOrchestrator:
@@ -68,6 +69,16 @@ class EnhancedAzureRAGOrchestrator:
         self.metadata_manager = FileMetadataManager()
         self.file_processor = MultiFormatProcessor()
         self.dedup_service = DeduplicationService(self.metadata_manager)
+
+        # Initialize agent (lazy loading)
+        self._agent = None
+
+    def _get_agent(self) -> RAGAgent:
+        """Lazy initialization of the RAG agent"""
+        if self._agent is None:
+            self.logger.info("Initializing RAG Agent...")
+            self._agent = RAGAgent(self.llm, self)
+        return self._agent
 
     def ingest_and_index(self, uploaded_files: List, tags: List[str] = None, progress_callback=None) -> Dict:
         """
@@ -311,8 +322,133 @@ class EnhancedAzureRAGOrchestrator:
             blob=blob_name
         )
         file.seek(0)
-        blob_client.upload_blob(file, overwrite=True)
+
+        # Determine content type based on file extension
+        content_type = 'application/octet-stream'
+        ext = blob_name.lower().rsplit('.', 1)[-1] if '.' in blob_name else ''
+        content_types = {
+            'pdf': 'application/pdf',
+            'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'doc': 'application/msword',
+            'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'ppt': 'application/vnd.ms-powerpoint',
+            'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'xls': 'application/vnd.ms-excel',
+            'txt': 'text/plain',
+            'md': 'text/markdown',
+            'png': 'image/png',
+            'jpg': 'image/jpeg',
+            'jpeg': 'image/jpeg'
+        }
+        content_type = content_types.get(ext, content_type)
+
+        # Set content settings for inline display
+        content_settings = ContentSettings(
+            content_type=content_type,
+            content_disposition='inline'
+        )
+
+        blob_client.upload_blob(file, overwrite=True, content_settings=content_settings)
         return blob_client.url
+
+    def generate_document_url(self, file_hash: str, expiry_hours: int = 1) -> Optional[str]:
+        """
+        Generate a time-limited SAS URL for document access
+
+        Args:
+            file_hash: SHA-256 hash of the file
+            expiry_hours: Number of hours until URL expires (default: 1)
+
+        Returns:
+            SAS URL string or None if file not found
+        """
+        self.logger.debug(f"Generating SAS URL for file hash: {file_hash[:16]}...")
+
+        try:
+            # Get metadata to find blob name
+            metadata = self.metadata_manager.get_file_by_hash(file_hash)
+            if not metadata:
+                self.logger.warning(f"File not found for hash: {file_hash[:16]}...")
+                return None
+
+            blob_name = metadata.get('blob_name')
+            if not blob_name:
+                self.logger.warning(f"No blob_name in metadata for hash: {file_hash[:16]}...")
+                return None
+
+            # Parse connection string to get account details
+            conn_str = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
+            account_name = None
+            account_key = None
+
+            for part in conn_str.split(';'):
+                if part.startswith('AccountName='):
+                    account_name = part.split('=', 1)[1]
+                elif part.startswith('AccountKey='):
+                    account_key = part.split('=', 1)[1]
+
+            if not account_name or not account_key:
+                self.logger.error("Could not parse storage account credentials from connection string")
+                return None
+
+            # Determine content type for inline display
+            ext = blob_name.lower().rsplit('.', 1)[-1] if '.' in blob_name else ''
+            content_types = {
+                'pdf': 'application/pdf',
+                'png': 'image/png',
+                'jpg': 'image/jpeg',
+                'jpeg': 'image/jpeg',
+                'txt': 'text/plain'
+            }
+            content_type = content_types.get(ext, 'application/octet-stream')
+
+            # Generate SAS token with content disposition override for inline display
+            sas_token = generate_blob_sas(
+                account_name=account_name,
+                container_name=self.container_name,
+                blob_name=blob_name,
+                account_key=account_key,
+                permission=BlobSasPermissions(read=True),
+                expiry=datetime.utcnow() + timedelta(hours=expiry_hours),
+                content_disposition='inline',
+                content_type=content_type
+            )
+
+            # Construct full URL
+            sas_url = f"https://{account_name}.blob.core.windows.net/{self.container_name}/{blob_name}?{sas_token}"
+            self.logger.info(f"Generated SAS URL for {metadata.get('original_filename', 'unknown')}")
+
+            return sas_url
+
+        except Exception as e:
+            self.logger.error(f"Failed to generate SAS URL: {str(e)}", exc_info=True)
+            return None
+
+    def get_document_view_url(self, file_hash: str, page: int = None, expiry_hours: int = 1) -> Optional[str]:
+        """
+        Get a viewable URL for a document, with optional page navigation for PDFs
+
+        Args:
+            file_hash: SHA-256 hash of the file
+            page: Optional page number for PDF navigation
+            expiry_hours: Number of hours until URL expires
+
+        Returns:
+            URL string with optional #page=N fragment for PDFs
+        """
+        sas_url = self.generate_document_url(file_hash, expiry_hours)
+
+        if not sas_url:
+            return None
+
+        # Add page fragment for PDFs if page is specified
+        if page is not None:
+            metadata = self.metadata_manager.get_file_by_hash(file_hash)
+            if metadata and metadata.get('file_type', '').lower() == 'pdf':
+                # URL fragment for PDF page navigation
+                sas_url = f"{sas_url}#page={page}"
+
+        return sas_url
 
     def ask(self, query: str) -> Tuple[str, List[Dict]]:
         """
@@ -354,16 +490,65 @@ Answer:"""
         response = self.llm.invoke(formatted_prompt)
         self.logger.info(f"Generated response with {len(response.content)} characters")
 
-        # Extract sources for display
-        sources = [{
-            'filename': doc.metadata.get('original_filename', 'Unknown'),
-            'page': doc.metadata.get('page', 'N/A'),
-            'snippet': doc.page_content[:200] + '...' if len(doc.page_content) > 200 else doc.page_content,
-            'file_hash': doc.metadata.get('file_hash', '')
-        } for doc in docs]
-        self.logger.debug(f"Extracted {len(sources)} sources for display")
+        # Extract sources for display with view URLs
+        sources = []
+        for doc in docs:
+            file_hash = doc.metadata.get('file_hash', '')
+            page = doc.metadata.get('page', None)
+
+            # Generate view URL for the source document
+            view_url = None
+            if file_hash:
+                view_url = self.get_document_view_url(file_hash, page=page)
+
+            sources.append({
+                'filename': doc.metadata.get('original_filename', 'Unknown'),
+                'page': page if page is not None else 'N/A',
+                'snippet': doc.page_content[:200] + '...' if len(doc.page_content) > 200 else doc.page_content,
+                'file_hash': file_hash,
+                'view_url': view_url
+            })
+        self.logger.debug(f"Extracted {len(sources)} sources with view URLs")
 
         return response.content, sources
+
+    def ask_agent(self, query: str) -> Tuple[str, List[Dict]]:
+        """
+        Query the RAG system using the agentic approach with multi-step reasoning.
+
+        This method uses the RAG Agent which can:
+        - Search documents with semantic similarity
+        - List available files and filter by tags
+        - Compare information across multiple documents
+        - Summarize specific documents
+        - Perform multi-step reasoning for complex queries
+
+        Args:
+            query: User's question
+
+        Returns:
+            Tuple of (answer, sources)
+            - answer: Generated response string
+            - sources: List of source dictionaries with metadata and view URLs
+        """
+        self.logger.info(f"Agent query received: {query[:100]}...")
+
+        try:
+            # Get or initialize the agent
+            agent = self._get_agent()
+
+            # Execute the agent
+            answer, sources = agent.invoke(query)
+
+            self.logger.info(f"Agent completed. Answer length: {len(answer)}, Sources: {len(sources)}")
+
+            return answer, sources
+
+        except Exception as e:
+            self.logger.error(f"Agent query failed: {str(e)}", exc_info=True)
+            # Fallback to simple ask() on error
+            self.logger.warning("Falling back to simple ask() due to agent error")
+            return self.ask(query)
 
     def delete_file(self, file_hash: str) -> bool:
         """
