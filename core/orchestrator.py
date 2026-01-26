@@ -70,6 +70,22 @@ class EnhancedAzureRAGOrchestrator:
         self.file_processor = MultiFormatProcessor()
         self.dedup_service = DeduplicationService(self.metadata_manager)
 
+        # Initialize document generation system
+        try:
+            from .document_generation.template_manager import TemplateManager
+            from .document_generation.document_generator import DocumentGenerator
+
+            self.template_manager = TemplateManager(templates_dir="templates")
+            self.document_generator = DocumentGenerator(
+                blob_service_client=self.blob_service,
+                template_manager=self.template_manager
+            )
+            self.logger.info("Document generation system initialized")
+        except Exception as e:
+            self.logger.error(f"Failed to initialize document generation: {e}")
+            self.template_manager = None
+            self.document_generator = None
+
         # Initialize agent (lazy loading)
         self._agent = None
 
@@ -673,3 +689,45 @@ Answer:"""
                 return {'status': 'error', 'message': f"Failed to re-index: {file.name}"}
 
         return {'status': 'error', 'message': 'Invalid action'}
+
+    def store_generated_document_metadata(self, generation_result: Dict) -> None:
+        """
+        Store metadata for a generated document
+
+        Args:
+            generation_result: Result dictionary from document_generator.generate()
+        """
+        try:
+            import hashlib
+
+            # Create unique ID for generated document
+            doc_id = hashlib.sha256(
+                f"{generation_result['filename']}{generation_result['generation_date']}".encode()
+            ).hexdigest()
+
+            # Store in Azure Table Storage
+            metadata = {
+                'file_hash': doc_id,  # Using doc_id as partition key
+                'original_filename': generation_result['filename'],
+                'document_id': doc_id,
+                'template_id': generation_result['template_id'],
+                'blob_name': f"generated/{generation_result['filename']}",
+                'file_size': 0,  # TODO: Get actual file size
+                'file_type': 'docx',
+                'upload_timestamp': generation_result['generation_date'],
+                'generation_date': generation_result['generation_date'],
+                'client_name': generation_result.get('variables_used', {}).get('client_name', 'Unknown'),
+                'document_type': 'generated',
+                'variables_used': str(generation_result.get('variables_used', {})),
+                'status': 'generated',
+                'tags': ['generated'],
+                'chunk_ids': []  # Generated documents are not indexed in vector store
+            }
+
+            # Use existing metadata manager
+            self.metadata_manager.save_metadata(metadata)
+
+            self.logger.info(f"Stored metadata for generated document: {doc_id}")
+
+        except Exception as e:
+            self.logger.error(f"Failed to store generated document metadata: {e}")

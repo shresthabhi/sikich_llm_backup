@@ -302,10 +302,27 @@ with st.sidebar:
             st.info("All duplicate notifications cleared.")
             st.rerun()
 
+    # Document Generation Section
+    st.divider()
+    st.header("📄 Document Generation")
+
+    if st.button("➕ Create New Document", type="secondary", use_container_width=True):
+        if "orchestrator" not in st.session_state:
+            st.error("System not initialized")
+        else:
+            # Add message to chat to start document generation flow
+            st.session_state.messages.append({
+                "role": "user",
+                "content": "I want to create a new document"
+            })
+            st.rerun()
+
+    st.caption("Use Agent Mode to generate SOWs, proposals, and reports based on templates")
+
 # =============================================================================
-# MAIN AREA: Tabs for Chat and File Management
+# MAIN AREA: Tabs for Chat, File Management, and Generated Documents
 # =============================================================================
-tab1, tab2 = st.tabs(["💬 Chat", "📁 File Management"])
+tab1, tab2, tab3 = st.tabs(["💬 Chat", "📁 File Management", "📄 Generated Documents"])
 
 # -----------------------------------------------------------------------------
 # TAB 1: Chat Interface
@@ -319,11 +336,11 @@ with tab1:
         agent_mode = st.toggle(
             "Agent Mode",
             value=False,
-            help="Enable for complex queries requiring multi-step reasoning, document comparison, or summarization"
+            help="Enable for complex queries requiring multi-step reasoning, document comparison, summarization, or generating new documents (SOWs, proposals)"
         )
     with col1:
         if agent_mode:
-            st.caption("Agent Mode: Multi-step reasoning enabled. Tools: search, compare, summarize, list files")
+            st.caption("Agent Mode: Multi-step reasoning enabled. Tools: search, compare, summarize, list files, generate documents")
         else:
             st.caption("Simple Q&A: Direct retrieval for quick answers")
 
@@ -491,3 +508,126 @@ with tab2:
                     st.caption("⚠️ This action cannot be undone")
             else:
                 st.info(f"No files match the selected tags: {', '.join(selected_tags)}")
+
+# -----------------------------------------------------------------------------
+# TAB 3: Generated Documents
+# -----------------------------------------------------------------------------
+with tab3:
+    st.title("Generated Documents")
+
+    if "orchestrator" not in st.session_state:
+        st.error("Orchestrator not initialized.")
+    else:
+        # Get all files and filter for generated documents
+        all_files = st.session_state.orchestrator.list_files()
+        generated_docs = [f for f in all_files if f.get('document_type') == 'generated']
+
+        if not generated_docs:
+            st.info("No documents generated yet. Use Agent Mode in the Chat tab to create SOWs, proposals, and reports.")
+            st.markdown("**To generate a document:**")
+            st.markdown("1. Enable **Agent Mode** in the Chat tab")
+            st.markdown("2. Ask the agent to create a document (e.g., 'Create an SOW for Acme Corp')")
+            st.markdown("3. Follow the agent's prompts to provide required information")
+            st.markdown("4. Download your generated document")
+        else:
+            st.subheader(f"Generated Documents ({len(generated_docs)})")
+
+            # Create DataFrame for display
+            df = pd.DataFrame([{
+                'Filename': doc.get('original_filename', 'Unknown'),
+                'Client': doc.get('client_name', 'N/A'),
+                'Template': doc.get('template_id', 'N/A'),
+                'Generated': doc.get('generation_date', doc.get('upload_timestamp', ''))[:10],
+                'Status': doc.get('status', 'Unknown')
+            } for doc in generated_docs])
+
+            st.dataframe(df, use_container_width=True, hide_index=True)
+
+            # Download section
+            st.subheader("Download Documents")
+            st.info("Generated documents are stored in Azure Blob Storage. Use the file hash to retrieve the download URL.")
+
+            # File selector for download
+            file_to_view = st.selectbox(
+                "Select document to view details",
+                options=[f['file_hash'] for f in generated_docs],
+                format_func=lambda h: next(f.get('original_filename', 'Unknown') for f in generated_docs if f['file_hash'] == h),
+                help="Select a generated document to see details and download link"
+            )
+
+            if file_to_view:
+                # Get the selected file's details
+                selected_doc = next(f for f in generated_docs if f['file_hash'] == file_to_view)
+
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.markdown("**Document Details:**")
+                    st.caption(f"Filename: {selected_doc.get('original_filename', 'Unknown')}")
+                    st.caption(f"Client: {selected_doc.get('client_name', 'N/A')}")
+                    st.caption(f"Template: {selected_doc.get('template_id', 'N/A')}")
+                    st.caption(f"Generated: {selected_doc.get('generation_date', selected_doc.get('upload_timestamp', ''))[:10]}")
+
+                with col2:
+                    st.markdown("**Metadata:**")
+                    st.caption(f"Status: {selected_doc.get('status', 'Unknown')}")
+                    st.caption(f"Tags: {', '.join(selected_doc.get('tags', [])) or 'None'}")
+
+                # Get download URL
+                try:
+                    blob_name = selected_doc.get('blob_name', '')
+                    if blob_name:
+                        # Generate SAS URL for download
+                        from datetime import datetime, timedelta
+                        from azure.storage.blob import generate_blob_sas, BlobSasPermissions
+
+                        blob_client = st.session_state.orchestrator.blob_service.get_blob_client(
+                            container="documents",
+                            blob=blob_name
+                        )
+
+                        # Generate SAS token valid for 1 hour
+                        sas_token = generate_blob_sas(
+                            account_name=st.session_state.orchestrator.blob_service.account_name,
+                            container_name="documents",
+                            blob_name=blob_name,
+                            account_key=st.session_state.orchestrator.blob_service.credential.account_key,
+                            permission=BlobSasPermissions(read=True),
+                            expiry=datetime.utcnow() + timedelta(hours=1)
+                        )
+
+                        download_url = f"{blob_client.url}?{sas_token}"
+
+                        st.markdown("**Download:**")
+                        st.markdown(f"[📥 Download {selected_doc.get('original_filename', 'document')}]({download_url})")
+                        st.caption("⏰ Download link valid for 1 hour")
+                    else:
+                        st.warning("Blob name not found in metadata. Cannot generate download link.")
+
+                except Exception as e:
+                    st.error(f"Failed to generate download link: {str(e)}")
+
+            # Delete functionality for generated documents
+            st.divider()
+            st.subheader("Delete Generated Document")
+
+            doc_to_delete = st.selectbox(
+                "Select document to delete",
+                options=[f['file_hash'] for f in generated_docs],
+                format_func=lambda h: next(f.get('original_filename', 'Unknown') for f in generated_docs if f['file_hash'] == h),
+                help="This will remove the generated document from blob storage and metadata",
+                key="delete_generated_doc"
+            )
+
+            col1, col2 = st.columns([1, 4])
+            with col1:
+                if st.button("🗑️ Delete Selected Document", type="primary"):
+                    try:
+                        # Business logic in orchestrator
+                        st.session_state.orchestrator.delete_file(doc_to_delete)
+                        st.success("Document deleted successfully!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Failed to delete: {str(e)}")
+
+            with col2:
+                st.caption("⚠️ This action cannot be undone")

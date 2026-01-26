@@ -42,6 +42,28 @@ class SummarizeDocInput(BaseModel):
     )
 
 
+class ListTemplatesInput(BaseModel):
+    """Input schema for list_templates tool"""
+    pass  # No parameters needed
+
+
+class GenerateDocumentInput(BaseModel):
+    """Input schema for generate_document tool"""
+    template_id: str = Field(
+        description="Template ID to use (e.g., 'sow_staff_augmentation_v1'). "
+                    "Use list_templates tool first if unsure."
+    )
+    variables: Dict[str, Any] = Field(
+        description="Dictionary of template variables. "
+                    "Required fields depend on template. "
+                    "Example: {'client_name': 'Acme Corp', 'application_name': 'Salesforce'}"
+    )
+    output_format: str = Field(
+        default="docx",
+        description="Output format: 'docx' or 'pdf'"
+    )
+
+
 # =============================================================================
 # Tool Registry (populated by orchestrator at runtime)
 # =============================================================================
@@ -311,11 +333,74 @@ def summarize_document(filename: str, summary_type: str = "brief") -> Dict[str, 
     }
 
 
+@tool(args_schema=ListTemplatesInput)
+def list_templates() -> Dict[str, Any]:
+    """
+    List all available document templates.
+
+    Use this tool to see what types of documents can be generated
+    (SOWs, proposals, reports, etc.).
+    """
+    orchestrator = get_orchestrator()
+
+    if not hasattr(orchestrator, 'template_manager') or not orchestrator.template_manager:
+        return {'error': 'Template system not initialized'}
+
+    templates = orchestrator.template_manager.list_templates()
+
+    return {
+        'templates': templates,
+        'count': len(templates)
+    }
+
+
+@tool(args_schema=GenerateDocumentInput)
+def generate_document(
+    template_id: str,
+    variables: Dict[str, Any],
+    output_format: str = "docx"
+) -> Dict[str, Any]:
+    """
+    Generate a new document from a template.
+
+    Use this tool to create SOWs, proposals, reports, etc.
+    The system will:
+    1. Validate the template exists
+    2. Check all required variables are provided
+    3. Generate the document
+    4. Upload to blob storage
+    5. Return download URL
+
+    IMPORTANT: Make sure to gather all required variables first.
+    Use the template's variable definitions to know what to ask for.
+    """
+    orchestrator = get_orchestrator()
+
+    if not hasattr(orchestrator, 'document_generator') or not orchestrator.document_generator:
+        return {'error': 'Document generation system not initialized'}
+
+    # Generate document
+    result = orchestrator.document_generator.generate(
+        template_id=template_id,
+        variables=variables,
+        output_format=output_format,
+        client_name=variables.get('client_name')
+    )
+
+    if result['success']:
+        # Store metadata
+        orchestrator.store_generated_document_metadata(result)
+
+    return result
+
+
 # List of all tools for the agent
 ALL_TOOLS = [
     search_documents,
     list_files,
     get_file_info,
     compare_documents,
-    summarize_document
+    summarize_document,
+    list_templates,      # NEW
+    generate_document    # NEW
 ]

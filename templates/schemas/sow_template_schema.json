@@ -1,0 +1,98 @@
+{
+  "template_id": "sow_staff_augmentation_v1",
+  "name": "Staff Augmentation Statement of Work",
+  "description": "SOW for staff augmentation consulting engagements",
+  "version": "1.0",
+  "doc_type": "docx",
+  "template_file": "templates/docx/SOW_Template_v1.docx",
+  "extracted_from_document": "Client 2 - Litify Sikich Staff Aug SOW 075328 v3.pdf",
+  "variables": [
+    {
+      "name": "sow_number",
+      "type": "string",
+      "required": true,
+      "description": "Unique SOW number (e.g., 075328)",
+      "prompt": "What is the SOW number? (Leave blank for auto-generation)"
+    },
+    {
+      "name": "client_name",
+      "type": "string",
+      "required": true,
+      "description": "Client organization name",
+      "prompt": "What is the client name?"
+    },
+    {
+      "name": "client_address",
+      "type": "string",
+      "required": false,
+      "description": "Client principal place of business",
+      "prompt": "What is the client's address? (Optional)"
+    },
+    {
+      "name": "effective_date",
+      "type": "date",
+      "required": true,
+      "description": "SOW effective date",
+      "prompt": "What is the effective date? (Format: YYYY-MM-DD, default: today)"
+    },
+    {
+      "name": "application_name",
+      "type": "string",
+      "required": true,
+      "description": "Application/software platform being supported",
+      "prompt": "What application is this engagement for? (e.g., Salesforce, Litify)"
+    },
+    {
+      "name": "service_description",
+      "type": "text",
+      "required": true,
+      "description": "Brief description of services to be provided",
+      "prompt": "Describe the services to be provided"
+    },
+    {
+      "name": "services",
+      "type": "array",
+      "required": true,
+      "description": "List of service roles with hours and rates",
+      "item_schema": {
+        "role": "string",
+        "hours": "number",
+        "hourly_rate": "number"
+      },
+      "prompt": "What roles and hours are needed? (e.g., 'Senior Director: 15 hours, Consultant: 60 hours')"
+    },
+    {
+      "name": "sikich_contact_name",
+      "type": "string",
+      "required": true,
+      "description": "Sikich primary contact name",
+      "prompt": "Who is the Sikich primary contact?"
+    },
+    {
+      "name": "sikich_contact_title",
+      "type": "string",
+      "required": true,
+      "description": "Sikich contact job title",
+      "prompt": "What is their title?"
+    },
+    {
+      "name": "sikich_contact_email",
+      "type": "string",
+      "required": true,
+      "description": "Sikich contact email",
+      "prompt": "What is their email?"
+    },
+    {
+      "name": "sikich_contact_phone",
+      "type": "string",
+      "required": true,
+      "description": "Sikich contact phone number",
+      "prompt": "What is their phone number?"
+    }
+  ],
+  "calculations": {
+    "total_hours": "sum(services[].hours)",
+    "total_cost": "sum(services[].hours * services[].hourly_rate)",
+    "installment_amount": "total_cost / 4"
+  }
+}
