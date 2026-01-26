@@ -64,6 +64,11 @@ class GenerateDocumentInput(BaseModel):
     )
 
 
+class ExtractSOWVariablesInput(BaseModel):
+    """Input schema for extract_sow_variables tool"""
+    filename: str = Field(description="The filename of the reference SOW document to extract variables from")
+
+
 # =============================================================================
 # Tool Registry (populated by orchestrator at runtime)
 # =============================================================================
@@ -269,13 +274,13 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
 @tool(args_schema=SummarizeDocInput)
 def summarize_document(filename: str, summary_type: str = "brief") -> Dict[str, Any]:
     """
-    Generate a summary of a specific document.
+    Generate a comprehensive summary of a specific document.
 
     Use this tool to get an overview of a document's contents.
     Summary types:
-    - 'brief': 1-2 sentence overview
-    - 'detailed': Full paragraph summary
-    - 'bullets': Key points as bullet list
+    - 'brief': 2-3 sentence overview capturing document type, subject, and purpose
+    - 'detailed': Full paragraph covering parties, scope, key terms, and outcomes
+    - 'bullets': Structured key points organized by category
     """
     orchestrator = get_orchestrator()
 
@@ -291,10 +296,10 @@ def summarize_document(filename: str, summary_type: str = "brief") -> Dict[str, 
     if not target_file:
         return {'error': f'File not found: {filename}'}
 
-    # Get all chunks for this file by searching with a broad query
+    # Get more chunks for better coverage (increased from 10 to 20)
     docs = orchestrator.vector_store.similarity_search(
-        f"content from {target_file['original_filename']}",
-        k=10
+        f"summary overview purpose scope content from {target_file['original_filename']}",
+        k=20
     )
 
     # Filter to only chunks from this file
@@ -306,16 +311,64 @@ def summarize_document(filename: str, summary_type: str = "brief") -> Dict[str, 
             'filename': target_file.get('original_filename')
         }
 
+    # Sort by page number if available for better context
+    file_docs.sort(key=lambda x: x.metadata.get('page', 0) or 0)
+
     # Combine content for summarization
     combined_content = "\n\n".join([d.page_content for d in file_docs])
 
-    # Create summary prompt based on type
-    if summary_type == "brief":
-        prompt = f"Provide a 1-2 sentence summary of the following document content:\n\n{combined_content[:3000]}"
-    elif summary_type == "detailed":
-        prompt = f"Provide a detailed paragraph summary of the following document content:\n\n{combined_content[:4000]}"
-    else:  # bullets
-        prompt = f"Provide a bullet-point summary of the key points in the following document content:\n\n{combined_content[:4000]}"
+    # Improved prompts with better structure
+    prompts = {
+        "brief": f"""Analyze this document and provide a concise 2-3 sentence summary that captures:
+1. The document type and purpose (e.g., "This is a Statement of Work for...")
+2. The key parties involved (e.g., "...between Sikich and Client X...")
+3. The main deliverable or outcome
+
+Document content:
+{combined_content[:4000]}
+
+Summary:""",
+
+        "detailed": f"""Provide a comprehensive summary of this document covering:
+
+1. **Document Type**: What kind of document is this? (SOW, proposal, report, etc.)
+2. **Parties Involved**: Who are the key stakeholders or parties?
+3. **Purpose**: What is the main objective of this document?
+4. **Scope**: What does it cover? What are the key deliverables?
+5. **Key Details**: Important specifics like numbers, rates, timelines, or terms
+6. **Outcome**: What is the expected result or next steps?
+
+Document content:
+{combined_content[:5000]}
+
+Detailed Summary:""",
+
+        "bullets": f"""Extract the key points from this document in a structured bullet format:
+
+**Document Overview:**
+- Document type and purpose
+
+**Parties & Contacts:**
+- Key stakeholders involved
+
+**Scope & Deliverables:**
+- What is included in scope
+- Key deliverables or milestones
+
+**Key Terms:**
+- Important numbers, rates, or timelines
+- Notable conditions or requirements
+
+**Out of Scope (if mentioned):**
+- What is explicitly excluded
+
+Document content:
+{combined_content[:5000]}
+
+Key Points:"""
+    }
+
+    prompt = prompts.get(summary_type, prompts["brief"])
 
     # Generate summary using LLM
     response = orchestrator.llm.invoke(prompt)
@@ -394,6 +447,101 @@ def generate_document(
     return result
 
 
+@tool(args_schema=ExtractSOWVariablesInput)
+def extract_sow_variables(filename: str) -> Dict[str, Any]:
+    """
+    Extract template variables from an existing SOW document.
+
+    Use this tool when a user wants to create a new SOW "similar to" or "like"
+    an existing one. This extracts variables like client name, services, hours,
+    and rates that can be used as defaults for the new document.
+
+    The user then only needs to provide what's different (e.g., new client name).
+    """
+    import json
+    orchestrator = get_orchestrator()
+
+    # Find the file
+    all_files = orchestrator.list_files()
+    target_file = None
+
+    for f in all_files:
+        if filename.lower() in f.get('original_filename', '').lower():
+            target_file = f
+            break
+
+    if not target_file:
+        return {'error': f'File not found: {filename}'}
+
+    # Get document content with relevant search terms
+    docs = orchestrator.vector_store.similarity_search(
+        f"services hours roles rates client scope deliverables in {target_file['original_filename']}",
+        k=15
+    )
+
+    # Filter to only chunks from this file
+    file_docs = [d for d in docs if d.metadata.get('file_hash') == target_file.get('file_hash')]
+
+    if not file_docs:
+        return {
+            'error': 'No content found for extraction',
+            'filename': target_file.get('original_filename')
+        }
+
+    # Sort by page for better context
+    file_docs.sort(key=lambda x: x.metadata.get('page', 0) or 0)
+    combined_content = "\n\n".join([d.page_content for d in file_docs])
+
+    # Use LLM to extract variables
+    extraction_prompt = f"""Analyze this SOW (Statement of Work) document and extract the template variables.
+
+Document Content:
+{combined_content[:6000]}
+
+Extract and return a JSON object with these fields (use null if not found):
+{{
+    "application_name": "The software/platform being implemented (e.g., Salesforce, Litify, Actionstep)",
+    "service_description": "Brief description of services being provided",
+    "services": [
+        {{"role": "Role name", "hours": number, "hourly_rate": number}}
+    ],
+    "total_hours": "Sum of all hours (calculate if possible)",
+    "total_cost": "Total cost (calculate: sum of hours * rate for each role)",
+    "scope_items": ["List of in-scope items/deliverables"],
+    "out_of_scope": ["List of items explicitly out of scope"],
+    "client_responsibilities": ["List of client responsibilities"]
+}}
+
+Return ONLY the JSON object, no explanation or markdown formatting."""
+
+    response = orchestrator.llm.invoke(extraction_prompt)
+
+    # Parse the response
+    try:
+        # Try to extract JSON from response
+        content = response.content.strip()
+        # Remove markdown code blocks if present
+        if content.startswith('```'):
+            content = content.split('```')[1]
+            if content.startswith('json'):
+                content = content[4:]
+        extracted = json.loads(content)
+    except json.JSONDecodeError:
+        extracted = {"raw_extraction": response.content}
+
+    # Get view URL
+    view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+
+    return {
+        'filename': target_file.get('original_filename'),
+        'extracted_variables': extracted,
+        'file_hash': target_file.get('file_hash', ''),
+        'view_url': view_url,
+        'chunks_analyzed': len(file_docs),
+        'message': 'Variables extracted from reference document. Use these as defaults for the new SOW. Ask the user what they want to change (typically: client_name, any service modifications).'
+    }
+
+
 # List of all tools for the agent
 ALL_TOOLS = [
     search_documents,
@@ -401,6 +549,7 @@ ALL_TOOLS = [
     get_file_info,
     compare_documents,
     summarize_document,
-    list_templates,      # NEW
-    generate_document    # NEW
+    list_templates,
+    generate_document,
+    extract_sow_variables,  # NEW - for extracting variables from reference SOWs
 ]

@@ -528,7 +528,7 @@ Answer:"""
 
         return response.content, sources
 
-    def ask_agent(self, query: str) -> Tuple[str, List[Dict]]:
+    def ask_agent(self, query: str, chat_history: List[Dict] = None) -> Tuple[str, List[Dict]]:
         """
         Query the RAG system using the agentic approach with multi-step reasoning.
 
@@ -541,6 +541,8 @@ Answer:"""
 
         Args:
             query: User's question
+            chat_history: Optional list of previous messages for context
+                         [{"role": "user"|"assistant", "content": "..."}]
 
         Returns:
             Tuple of (answer, sources)
@@ -553,8 +555,8 @@ Answer:"""
             # Get or initialize the agent
             agent = self._get_agent()
 
-            # Execute the agent
-            answer, sources = agent.invoke(query)
+            # Execute the agent with conversation history for context
+            answer, sources = agent.invoke(query, chat_history=chat_history)
 
             self.logger.info(f"Agent completed. Answer length: {len(answer)}, Sources: {len(sources)}")
 

@@ -13,6 +13,7 @@ You have access to the following tools:
 5. **summarize_document**: Generate summaries of specific documents
 6. **list_templates**: List available document templates (SOWs, proposals, reports)
 7. **generate_document**: Create new documents from templates
+8. **extract_sow_variables**: Extract template variables from existing SOW documents (use when creating similar SOWs)
 
 ## How to Approach Queries
 
@@ -102,12 +103,18 @@ When a user asks to create a new document (SOW, proposal, etc.):
 
 **User**: "Create an SOW like the Litify one but for TechCorp"
 **Your Approach**:
-1. Use `search_documents` with query "Litify SOW" to find the reference document
-2. Extract context from the Litify SOW (hours, roles, structure)
-3. Ask: "I found the Litify SOW. For TechCorp's SOW, what application is this for? Should I use the same hour breakdown as Litify (specify the breakdown found)?"
-4. Gather any changes or new information
-5. Generate document with `generate_document`
-6. Provide both the new document and reference to the Litify SOW
+1. Use `extract_sow_variables` with the Litify filename to extract all template variables (services, hours, rates, scope, etc.)
+2. Show the user what was extracted: "I extracted these from the Litify SOW: [application, services breakdown, total hours/cost]"
+3. Ask ONLY what needs to change: "For TechCorp's SOW, I'll use the same structure. I just need: the client contact information and any changes to the services."
+4. Use the extracted values as defaults and only update what the user specifies
+5. Generate document with `generate_document` using the merged variables
+6. Provide the download link and reference to the original SOW
+
+**IMPORTANT for "Similar to" or "Like" Requests**:
+- ALWAYS use `extract_sow_variables` first to get the reference document's variables
+- Don't ask the user to re-enter information that can be extracted
+- Only ask for: new client name, new contact info, and any specific changes they want
+- Use extracted values as defaults for everything else
 
 ## Important Notes
 
@@ -128,6 +135,7 @@ Tools available:
 - summarize_document: Generate summaries
 - list_templates: View available document templates
 - generate_document: Create new documents from templates
+- extract_sow_variables: Extract variables from existing SOWs (use for "similar to" requests)
 
 Guidelines:
 1. Use appropriate tools for each query
@@ -136,6 +144,7 @@ Guidelines:
 4. Maximum 5 tool calls per query
 5. Verify files exist before comparing
 6. For document generation: gather all required variables first, then generate
+7. For "create SOW like X": use extract_sow_variables first, then only ask for changes
 """
 
 # Prompt for when the agent needs to synthesize final response

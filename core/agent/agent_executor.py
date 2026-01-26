@@ -152,21 +152,40 @@ class RAGAgent:
         self.logger.debug("No tool calls, ending")
         return "end"
 
-    def invoke(self, query: str) -> tuple[str, List[Dict[str, Any]]]:
+    def invoke(self, query: str, chat_history: List[Dict[str, Any]] = None) -> tuple[str, List[Dict[str, Any]]]:
         """
-        Execute the agent with a user query.
+        Execute the agent with a user query and conversation context.
 
         Args:
             query: User's question
+            chat_history: Optional list of previous messages in Streamlit format
+                         [{"role": "user"|"assistant", "content": "..."}]
 
         Returns:
             Tuple of (answer, sources)
         """
         self.logger.info(f"Agent invoked with query: {query[:100]}...")
 
+        # Build messages with conversation history for context
+        messages = []
+
+        # Add chat history (convert from Streamlit format to LangChain format)
+        # Use last 10 messages to provide context without overwhelming the model
+        if chat_history:
+            recent_history = chat_history[-10:]
+            self.logger.debug(f"Including {len(recent_history)} messages from chat history")
+            for msg in recent_history:
+                if msg.get("role") == "user":
+                    messages.append(HumanMessage(content=msg.get("content", "")))
+                elif msg.get("role") == "assistant":
+                    messages.append(AIMessage(content=msg.get("content", "")))
+
+        # Add current query
+        messages.append(HumanMessage(content=query))
+
         # Initialize state
         initial_state = {
-            "messages": [HumanMessage(content=query)],
+            "messages": messages,
             "tool_calls_count": 0,
             "sources": []
         }

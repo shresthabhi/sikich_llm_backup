@@ -335,7 +335,7 @@ with tab1:
     with col2:
         agent_mode = st.toggle(
             "Agent Mode",
-            value=False,
+            value=True,
             help="Enable for complex queries requiring multi-step reasoning, document comparison, summarization, or generating new documents (SOWs, proposals)"
         )
     with col1:
@@ -393,7 +393,11 @@ with tab1:
                 with st.spinner(spinner_text):
                     # Business logic call - use agent or simple ask based on toggle
                     if agent_mode:
-                        answer, sources = st.session_state.orchestrator.ask_agent(prompt)
+                        # Pass conversation history for context
+                        answer, sources = st.session_state.orchestrator.ask_agent(
+                            prompt,
+                            chat_history=st.session_state.messages
+                        )
                     else:
                         answer, sources = st.session_state.orchestrator.ask(prompt)
 
