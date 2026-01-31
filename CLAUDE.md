@@ -37,12 +37,17 @@ Answer + Sources
 | Component | File | Purpose |
 |-----------|------|---------|
 | UI Layer | `app.py` | Streamlit interface (NO business logic) |
-| Orchestrator | `core/orchestrator.py` | Main RAG coordination, all business logic |
+| Orchestrator | `core/orchestrator.py` | Facade delegating to services |
+| Services | `core/services/` | Business logic (ingest, query, file, document) |
+| Repositories | `core/repositories/` | Data access abstractions + Azure implementations |
+| Config | `core/config/settings.py` | Centralized configuration |
 | Agent | `core/agent/agent_executor.py` | LangGraph workflow for multi-step reasoning |
 | Tools | `core/agent/tools.py` | 8 tools: search, list, compare, summarize, generate, extract_sow_variables |
 | Prompts | `core/agent/prompts.py` | Agent system prompts |
-| Metadata | `core/metadata_manager.py` | Azure Table Storage operations |
-| File Processing | `core/file_processor.py` | Multi-format document loading |
+| Metadata | `core/repositories/metadata_manager.py` | Azure Table Storage operations |
+| File Processing | `core/processing/file_processor.py` | Multi-format document loading |
+| Deduplication | `core/processing/deduplication.py` | SHA-256 hash and duplicate detection |
+| Logger | `core/utils/logger.py` | Centralized rotating file + console logging |
 | Doc Generation | `core/document_generation/` | Template-based document creation |
 
 ### Agent System
@@ -98,7 +103,7 @@ def my_tool(param: str) -> Dict[str, Any]:
 4. Update `AGENT_SYSTEM_PROMPT` in prompts.py to document the tool
 
 ### File Processing Pipeline
-New format support goes in `core/file_processor.py` using LangChain loaders from `langchain_community.document_loaders`.
+New format support goes in `core/processing/file_processor.py` using LangChain loaders from `langchain_community.document_loaders`.
 
 ### Document Generation Templates
 - Schema: `templates/schemas/*.json`

@@ -1,7 +1,7 @@
 """Multi-turn variable collection for document generation"""
 
 from typing import Dict, List, Optional, Any
-from core.logger import setup_logger
+from core.utils.logger import setup_logger
 from .template_manager import TemplateManager, TemplateVariable
 
 

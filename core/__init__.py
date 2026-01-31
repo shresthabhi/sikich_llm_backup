@@ -2,9 +2,9 @@
 
 # Export main classes for easy importing
 from .orchestrator import EnhancedAzureRAGOrchestrator
-from .metadata_manager import FileMetadataManager
-from .file_processor import MultiFormatProcessor
-from .deduplication import DeduplicationService
+from .repositories.metadata_manager import FileMetadataManager
+from .processing.file_processor import MultiFormatProcessor
+from .processing.deduplication import DeduplicationService
 
 __all__ = [
     'EnhancedAzureRAGOrchestrator',

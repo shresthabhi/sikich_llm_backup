@@ -31,7 +31,7 @@ def setup_logger(name: str = "sikich_rag", log_level: str = None) -> logging.Log
         return logger
 
     # Create logs directory if it doesn't exist
-    log_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs")
+    log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "logs")
     os.makedirs(log_dir, exist_ok=True)
 
     # Log file with timestamp

@@ -9,7 +9,7 @@ from typing import Dict, Any, Optional
 from docxtpl import DocxTemplate
 from azure.storage.blob import BlobServiceClient, ContentSettings
 
-from core.logger import setup_logger
+from core.utils.logger import setup_logger
 from .template_manager import TemplateManager
 
 

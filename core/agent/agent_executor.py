@@ -9,7 +9,7 @@ from langgraph.prebuilt import ToolNode
 
 from .tools import ALL_TOOLS, set_orchestrator
 from .prompts import AGENT_SYSTEM_PROMPT
-from ..logger import setup_logger
+from ..utils.logger import setup_logger
 
 
 # =============================================================================

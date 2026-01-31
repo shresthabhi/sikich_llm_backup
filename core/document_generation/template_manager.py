@@ -4,7 +4,7 @@ import json
 from typing import Dict, List, Optional
 from pathlib import Path
 from pydantic import BaseModel, Field
-from core.logger import setup_logger
+from core.utils.logger import setup_logger
 
 
 class TemplateVariable(BaseModel):

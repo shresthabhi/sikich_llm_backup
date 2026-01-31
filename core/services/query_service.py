@@ -1,0 +1,232 @@
+"""Service for query and search operations"""
+
+from typing import List, Dict, Tuple, Optional
+from langchain_community.vectorstores import AzureSearch
+from langchain_openai import AzureChatOpenAI
+from langchain_classic.prompts import PromptTemplate
+
+from .base_service import BaseService
+from ..repositories import MetadataRepository, BlobRepository
+
+
+class QueryService(BaseService):
+    """
+    Handles query, search, and response generation operations.
+
+    Responsibilities:
+    - Semantic search in vector store
+    - RAG response generation
+    - Source attribution and URL generation
+    - Agent-based query handling
+    """
+
+    def __init__(
+        self,
+        vector_store: AzureSearch,
+        llm: AzureChatOpenAI,
+        metadata_repo: MetadataRepository,
+        blob_repo: BlobRepository
+    ):
+        """
+        Initialize query service with dependencies.
+
+        Args:
+            vector_store: Azure AI Search vector store
+            llm: Azure OpenAI chat model
+            metadata_repo: Repository for file metadata operations
+            blob_repo: Repository for blob storage operations
+        """
+        super().__init__("query_service")
+
+        self.vector_store = vector_store
+        self.llm = llm
+        self.metadata_repo = metadata_repo
+        self.blob_repo = blob_repo
+
+    def ask(self, query: str) -> Tuple[str, List[Dict]]:
+        """
+        Query the RAG system and return answer with sources.
+
+        Args:
+            query: User's question
+
+        Returns:
+            Tuple of (answer, sources)
+            - answer: Generated response string
+            - sources: List of source dictionaries with metadata
+        """
+        self._log_operation_start("ask", query=query[:100])
+
+        try:
+            # Retrieve relevant chunks
+            self.logger.debug("Performing similarity search in vector store")
+            docs = self.vector_store.similarity_search(query, k=3)
+            self.logger.info(f"Retrieved {len(docs)} relevant documents")
+
+            # Build context
+            context = "\n\n".join([doc.page_content for doc in docs])
+            self.logger.debug(f"Built context with {len(context)} characters")
+
+            # Generate response with enhanced prompt
+            template = """You are a professional assistant helping with document analysis.
+Use the following context to answer the question. If you don't know the answer based on the context, say so clearly.
+
+Context:
+{context}
+
+Question: {question}
+
+Answer:"""
+
+            prompt = PromptTemplate.from_template(template)
+            formatted_prompt = prompt.format(context=context, question=query)
+            self.logger.debug("Invoking LLM for response generation")
+            response = self.llm.invoke(formatted_prompt)
+            self.logger.info(f"Generated response with {len(response.content)} characters")
+
+            # Extract sources for display with view URLs
+            sources = self._build_sources(docs)
+
+            self._log_operation_end("ask", success=True, sources_count=len(sources))
+
+            return response.content, sources
+
+        except Exception as e:
+            raise self._handle_error("ask", e, query=query[:100])
+
+    def ask_agent(self, query: str, chat_history: List[Dict] = None) -> Tuple[str, List[Dict]]:
+        """
+        Query the RAG system using the agentic approach with multi-step reasoning.
+
+        This method uses the RAG Agent which can:
+        - Search documents with semantic similarity
+        - List available files and filter by tags
+        - Compare information across multiple documents
+        - Summarize specific documents
+        - Perform multi-step reasoning for complex queries
+
+        Args:
+            query: User's question
+            chat_history: Optional list of previous messages for context
+                         [{"role": "user"|"assistant", "content": "..."}]
+
+        Returns:
+            Tuple of (answer, sources)
+            - answer: Generated response string
+            - sources: List of source dictionaries with metadata and view URLs
+        """
+        self._log_operation_start("ask_agent", query=query[:100])
+
+        try:
+            # Import here to avoid circular dependency
+            from ..agent.agent_executor import RAGAgent
+
+            # Lazy initialization of the agent
+            if not hasattr(self, '_agent') or self._agent is None:
+                self.logger.info("Initializing RAG Agent...")
+                self._agent = RAGAgent(self.llm, self._get_orchestrator())
+
+            # Execute the agent with conversation history for context
+            answer, sources = self._agent.invoke(query, chat_history=chat_history)
+
+            self.logger.info(f"Agent completed. Answer length: {len(answer)}, Sources: {len(sources)}")
+
+            self._log_operation_end("ask_agent", success=True, sources_count=len(sources))
+
+            return answer, sources
+
+        except Exception as e:
+            # Fallback to simple ask() on error
+            self.logger.warning(f"Agent query failed: {str(e)}. Falling back to simple ask()")
+            return self.ask(query)
+
+    def get_document_view_url(self, file_hash: str, page: int = None, expiry_hours: int = 1) -> Optional[str]:
+        """
+        Get a viewable URL for a document, with optional page navigation for PDFs.
+
+        Args:
+            file_hash: SHA-256 hash of the file
+            page: Optional page number for PDF navigation
+            expiry_hours: Number of hours until URL expires
+
+        Returns:
+            URL string with optional #page=N fragment for PDFs
+        """
+        self.logger.debug(f"Generating view URL for file hash: {file_hash[:16]}...")
+
+        try:
+            # Get metadata to find blob name
+            metadata = self.metadata_repo.get_by_hash(file_hash)
+            if not metadata:
+                self.logger.warning(f"File not found for hash: {file_hash[:16]}...")
+                return None
+
+            blob_name = metadata.get('blob_name')
+            if not blob_name:
+                self.logger.warning(f"No blob_name in metadata for hash: {file_hash[:16]}...")
+                return None
+
+            # Generate SAS URL
+            sas_url = self.blob_repo.generate_sas_url(blob_name, expiry_hours=expiry_hours)
+
+            if not sas_url:
+                self.logger.error("Failed to generate SAS URL")
+                return None
+
+            # Add page fragment for PDFs if page is specified
+            if page is not None:
+                if metadata and metadata.get('file_type', '').lower() == 'pdf':
+                    sas_url = f"{sas_url}#page={page}"
+
+            self.logger.info(f"Generated view URL for {metadata.get('original_filename', 'unknown')}")
+
+            return sas_url
+
+        except Exception as e:
+            self.logger.error(f"Failed to generate view URL: {str(e)}", exc_info=True)
+            return None
+
+    def _build_sources(self, docs: List) -> List[Dict]:
+        """
+        Build source list from retrieved documents with view URLs.
+
+        Args:
+            docs: List of retrieved document chunks
+
+        Returns:
+            List of source dictionaries
+        """
+        sources = []
+        for doc in docs:
+            file_hash = doc.metadata.get('file_hash', '')
+            page = doc.metadata.get('page', None)
+
+            # Generate view URL for the source document
+            view_url = None
+            if file_hash:
+                view_url = self.get_document_view_url(file_hash, page=page)
+
+            sources.append({
+                'filename': doc.metadata.get('original_filename', 'Unknown'),
+                'page': page if page is not None else 'N/A',
+                'snippet': doc.page_content[:200] + '...' if len(doc.page_content) > 200 else doc.page_content,
+                'file_hash': file_hash,
+                'view_url': view_url
+            })
+
+        self.logger.debug(f"Built {len(sources)} sources with view URLs")
+        return sources
+
+    def _get_orchestrator(self):
+        """
+        Get orchestrator instance for agent initialization.
+        This is a temporary solution - orchestrator reference should be injected.
+        """
+        # This will be set by the orchestrator when initializing the service
+        if hasattr(self, 'orchestrator'):
+            return self.orchestrator
+        raise RuntimeError("Orchestrator not set on QueryService")
+
+    def set_orchestrator(self, orchestrator):
+        """Set orchestrator reference for agent initialization"""
+        self.orchestrator = orchestrator
