@@ -1,0 +1,60 @@
+version: '3.8'
+
+services:
+  sikich-api:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile
+    container_name: sikich-assistant-api
+    ports:
+      - "8000:8000"
+    environment:
+      # Azure OpenAI Configuration
+      - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY}
+      - AZURE_OPENAI_ENDPOINT=${AZURE_OPENAI_ENDPOINT}
+      - AZURE_OPENAI_CHAT_DEPLOYMENT=${AZURE_OPENAI_CHAT_DEPLOYMENT}
+      - AZURE_OPENAI_EMBEDDING_DEPLOYMENT=${AZURE_OPENAI_EMBEDDING_DEPLOYMENT}
+
+      # Azure AI Search Configuration
+      - AZURE_SEARCH_ENDPOINT=${AZURE_SEARCH_ENDPOINT}
+      - AZURE_SEARCH_KEY=${AZURE_SEARCH_KEY}
+      - AZURE_SEARCH_INDEX_NAME=${AZURE_SEARCH_INDEX_NAME}
+
+      # Azure Storage Configuration
+      - AZURE_STORAGE_CONNECTION_STRING=${AZURE_STORAGE_CONNECTION_STRING}
+      - AZURE_STORAGE_CONTAINER=${AZURE_STORAGE_CONTAINER}
+
+      # Azure Table Storage Configuration
+      - AZURE_METADATA_TABLE_NAME=${AZURE_METADATA_TABLE_NAME}
+
+      # Optional: Logging configuration
+      - SIKICH_LOG_LEVEL=${SIKICH_LOG_LEVEL:-INFO}
+
+    env_file:
+      - ../.env
+
+    volumes:
+      # Mount logs directory for persistence (optional)
+      - logs-data:/app/logs
+      # Mount templates directory (read-only)
+      - ../templates:/app/templates:ro
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health').read()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+    networks:
+      - sikich-network
+
+volumes:
+  logs-data:
+    driver: local
+
+networks:
+  sikich-network:
+    driver: bridge
