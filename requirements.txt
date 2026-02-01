@@ -112,3 +112,7 @@ networkx==3.6.1
 # Document generation dependencies
 docxtpl>=0.16.7
 reportlab>=4.0.0
+# FastAPI / REST API layer
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
