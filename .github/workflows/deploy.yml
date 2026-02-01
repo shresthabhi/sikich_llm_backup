@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
 
 env:
-  AZURE_RESOURCE_GROUP: sikich-prod-rg
+  AZURE_RESOURCE_GROUP: ai_skch_poc_blob
   AZURE_APP_NAME: sikich-assistant
-  ACR_NAME: sikichacr
+  ACR_NAME: sikichintelligenceengine
   IMAGE_NAME: sikich-assistant-api
 
 jobs:
