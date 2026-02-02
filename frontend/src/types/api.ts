@@ -1,0 +1,146 @@
+/* ── API Response Envelope ─────────────────────────────── */
+
+export interface APIResponse<T = unknown> {
+  success: boolean;
+  data: T | null;
+  error: string | null;
+}
+
+/* ── Documents ────────────────────────────────────────── */
+
+export interface DocumentMeta {
+  file_hash: string;
+  filename: string;
+  file_type: string | null;
+  file_size: number | null;
+  tags: string[];
+  status: string | null;
+  created_at: string | null;
+  short_summary: string | null;
+  long_summary: string | null;
+  extracted_entities: Record<string, unknown> | null;
+  custom_fields: Record<string, unknown> | null;
+}
+
+export interface UploadResult {
+  processed: number;
+  skipped: number;
+  failed: number;
+  details: string[];
+  duplicates: Array<Record<string, unknown>>;
+}
+
+export interface PaginatedDocuments {
+  items: DocumentMeta[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface BulkOperationResult {
+  deleted: string[];
+  failed: Array<Record<string, unknown>>;
+  updated: string[];
+}
+
+/* ── Document Search Params ───────────────────────────── */
+
+export interface SearchParams {
+  q?: string;
+  tags?: string;
+  file_type?: string;
+  status?: string;
+  date_from?: string;
+  date_to?: string;
+  sort_by?: string;
+  sort_order?: "asc" | "desc";
+  page?: number;
+  page_size?: number;
+}
+
+/* ── Document Requests ────────────────────────────────── */
+
+export interface TagsUpdateRequest {
+  tags: string[];
+}
+
+export interface BulkDeleteRequest {
+  file_hashes: string[];
+}
+
+export interface BulkTagRequest {
+  file_hashes: string[];
+  tags: string[];
+}
+
+export interface CustomFieldsUpdateRequest {
+  custom_fields: Record<string, unknown>;
+}
+
+export interface GenerateDocumentRequest {
+  template_id: string;
+  variables: Record<string, unknown>;
+  output_format?: string;
+}
+
+export interface GenerateDocumentResult {
+  success: boolean;
+  filename: string;
+  generation_date: string;
+  template_id: string;
+  variables_used: Record<string, unknown>;
+}
+
+/* ── Query ────────────────────────────────────────────── */
+
+export interface QueryRequest {
+  question: string;
+  file_hashes?: string[];
+  tags?: string[];
+  top_k?: number;
+  chat_history?: Array<{ role: string; content: string }>;
+}
+
+export interface SourceItem {
+  filename: string;
+  page: number | string | null;
+  snippet: string;
+  file_hash: string;
+  view_url: string | null;
+}
+
+export interface QueryResult {
+  answer: string;
+  sources: SourceItem[];
+}
+
+/* ── Templates ────────────────────────────────────────── */
+
+export interface TemplateInfo {
+  template_id: string;
+  name: string;
+  description: string;
+  variables: Array<{
+    name: string;
+    label: string;
+    type: string;
+    required: boolean;
+    default?: string;
+  }>;
+}
+
+export interface TemplatesResponse {
+  templates: TemplateInfo[];
+  count: number;
+}
+
+/* ── Chat ─────────────────────────────────────────────── */
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  sources?: SourceItem[];
+  timestamp: number;
+}
