@@ -265,7 +265,7 @@ resource appService 'Microsoft.Web/sites@2022-09-01' = {
 // ============================================================================
 // Staging Deployment Slot (for staging and prod environments)
 // ============================================================================
-resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment != 'dev') {
+resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment == 'prod') {
   parent: appService
   name: 'staging'
   location: location
