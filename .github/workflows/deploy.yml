@@ -15,6 +15,7 @@ env:
   AZURE_APP_NAME: sikich-assistant
   ACR_NAME: sikichintelligenceengine
   IMAGE_NAME: sikich-assistant-api
+  DEPLOY_LOCATION: westus2
 
 jobs:
   # ============================================================================
@@ -183,6 +184,7 @@ jobs:
               appName=${{ env.AZURE_APP_NAME }} \
               acrName=${{ env.ACR_NAME }} \
               imageTag=${{ steps.image_tag.outputs.IMAGE_TAG }} \
+              location=${{ env.DEPLOY_LOCATION }} \
               azureOpenAIKey="${{ secrets.AZURE_OPENAI_API_KEY }}" \
               azureOpenAIEndpoint="${{ secrets.AZURE_OPENAI_ENDPOINT }}" \
               azureOpenAIChatDeployment="${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}" \
