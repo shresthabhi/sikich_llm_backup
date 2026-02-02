@@ -80,9 +80,7 @@ var appInsightsName = '${fullAppName}-insights'
 
 // Determine container image source
 var useACR = !empty(acrName)
-var containerImage = useACR
-  ? 'DOCKER|${acrName}.azurecr.io/${imageName}:${imageTag}'
-  : 'DOCKER|${imageName}:${imageTag}'
+var containerImage = 'DOCKER|${acrName}.azurecr.io/${imageName}:${imageTag}'
 
 
 // ============================================================================
@@ -266,7 +264,7 @@ resource appService 'Microsoft.Web/sites@2022-09-01' = {
 // ============================================================================
 // Staging Deployment Slot (for staging and prod environments)
 // ============================================================================
-resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment == 'prod') {
+resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment != 'dev') {
   parent: appService
   name: 'staging'
   location: location
