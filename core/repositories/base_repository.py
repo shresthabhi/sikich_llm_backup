@@ -1,7 +1,7 @@
 """Abstract base repository interfaces"""
 
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 class MetadataRepository(ABC):
@@ -91,6 +91,58 @@ class MetadataRepository(ABC):
 
         Returns:
             True if successful
+        """
+        pass
+
+    @abstractmethod
+    def search(
+        self,
+        q: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        file_type: Optional[str] = None,
+        status: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        sort_by: str = "upload_timestamp",
+        sort_order: str = "desc",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """
+        Advanced search with filtering, sorting, and pagination.
+
+        Returns:
+            Dict with keys: items, total, page, page_size, total_pages
+        """
+        pass
+
+    @abstractmethod
+    def bulk_delete(self, file_hashes: List[str]) -> Dict[str, Any]:
+        """
+        Delete metadata for multiple file hashes.
+
+        Returns:
+            Dict with keys: deleted (list), failed (list)
+        """
+        pass
+
+    @abstractmethod
+    def bulk_update_tags(self, file_hashes: List[str], tags: List[str]) -> Dict[str, Any]:
+        """
+        Merge tags into existing tag lists for multiple files.
+
+        Returns:
+            Dict with keys: updated (list), failed (list)
+        """
+        pass
+
+    @abstractmethod
+    def update_custom_fields(self, file_hash: str, custom_fields: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Merge custom_fields into the existing custom_fields for a file.
+
+        Returns:
+            The merged custom_fields dict.
         """
         pass
 

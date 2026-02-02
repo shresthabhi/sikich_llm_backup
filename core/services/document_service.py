@@ -4,6 +4,7 @@ from typing import Dict, Optional
 import hashlib
 
 from .base_service import BaseService
+from ..models.metadata import FileMetadata
 from ..repositories import MetadataRepository
 
 
@@ -60,26 +61,26 @@ class DocumentService(BaseService):
                 f"{generation_result['filename']}{generation_result['generation_date']}".encode()
             ).hexdigest()
 
-            # Store in Azure Table Storage
-            metadata = {
-                'file_hash': doc_id,  # Using doc_id as partition key
-                'original_filename': generation_result['filename'],
-                'document_id': doc_id,
-                'template_id': generation_result['template_id'],
-                'blob_name': f"generated/{generation_result['filename']}",
-                'file_size': 0,  # TODO: Get actual file size
-                'file_type': 'docx',
-                'upload_timestamp': generation_result['generation_date'],
-                'generation_date': generation_result['generation_date'],
-                'client_name': generation_result.get('variables_used', {}).get('client_name', 'Unknown'),
-                'document_type': 'generated',
-                'variables_used': str(generation_result.get('variables_used', {})),
-                'status': 'generated',
-                'tags': ['generated'],
-                'chunk_ids': []  # Generated documents are not indexed in vector store
-            }
+            # Build validated metadata via FileMetadata model
+            file_metadata = FileMetadata(
+                file_hash=doc_id,
+                original_filename=generation_result['filename'],
+                document_id=doc_id,
+                template_id=generation_result['template_id'],
+                blob_name=f"generated/{generation_result['filename']}",
+                file_size=0,  # TODO: Get actual file size
+                file_type='docx',
+                upload_timestamp=generation_result['generation_date'],
+                generation_date=generation_result['generation_date'],
+                client_name=generation_result.get('variables_used', {}).get('client_name', 'Unknown'),
+                document_type='generated',
+                variables_used=str(generation_result.get('variables_used', {})),
+                status='generated',
+                tags=['generated'],
+                chunk_ids=[],
+            )
 
-            self.metadata_repo.save(metadata)
+            self.metadata_repo.save(file_metadata.to_dict())
 
             self.logger.info(f"Stored metadata for generated document: {doc_id}")
             self._log_operation_end("store_metadata", success=True, doc_id=doc_id[:16])

@@ -8,7 +8,7 @@ Migration note: This is the new modular architecture. The old monolithic
 orchestrator.py will be replaced after testing.
 """
 
-from typing import List, Dict, Tuple, Optional
+from typing import Any, List, Dict, Tuple, Optional
 from azure.storage.blob import BlobServiceClient
 from langchain_openai import AzureOpenAIEmbeddings, AzureChatOpenAI
 from langchain_community.vectorstores import AzureSearch
@@ -292,6 +292,27 @@ class EnhancedAzureRAGOrchestrator:
             True if successful
         """
         return self.file_service.update_file_tags(file_hash, tags)
+
+    def search_files(self, **kwargs) -> Dict[str, Any]:
+        """Advanced search with filtering, sorting, and pagination.
+
+        Delegates to FileService.
+        """
+        return self.file_service.search_files(**kwargs)
+
+    def bulk_delete_files(self, file_hashes: List[str]) -> Dict[str, Any]:
+        """Delete multiple files (full 3-step cleanup each).
+
+        Delegates to FileService.
+        """
+        return self.file_service.bulk_delete_files(file_hashes)
+
+    def bulk_tag_files(self, file_hashes: List[str], tags: List[str]) -> Dict[str, Any]:
+        """Merge tags into multiple files.
+
+        Delegates to FileService.
+        """
+        return self.file_service.bulk_tag_files(file_hashes, tags)
 
     def process_single_duplicate(self, file, file_hash: str, action: str, new_tags: List[str] = None) -> Dict:
         """

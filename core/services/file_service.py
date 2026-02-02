@@ -1,6 +1,6 @@
 """Service for file management operations"""
 
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional
 from langchain_community.vectorstores import AzureSearch
 
 from .base_service import BaseService
@@ -155,3 +155,72 @@ class FileService(BaseService):
 
         except Exception as e:
             raise self._handle_error("update_status", e, file_hash=file_hash[:16])
+
+    # ------------------------------------------------------------------
+    # New methods for Task 2.2
+    # ------------------------------------------------------------------
+
+    def search_files(
+        self,
+        q: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        file_type: Optional[str] = None,
+        status: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        sort_by: str = "upload_timestamp",
+        sort_order: str = "desc",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """Advanced search with filtering, sorting, and pagination."""
+        self._log_operation_start("search_files", q=q, file_type=file_type, page=page)
+
+        try:
+            result = self.metadata_repo.search(
+                q=q, tags=tags, file_type=file_type, status=status,
+                date_from=date_from, date_to=date_to,
+                sort_by=sort_by, sort_order=sort_order,
+                page=page, page_size=page_size,
+            )
+            self._log_operation_end("search_files", success=True, total=result["total"])
+            return result
+
+        except Exception as e:
+            raise self._handle_error("search_files", e)
+
+    def bulk_delete_files(self, file_hashes: List[str]) -> Dict[str, Any]:
+        """Delete multiple files, reusing the full 3-step cleanup per file.
+
+        Returns:
+            {"deleted": [...], "failed": [...]}
+        """
+        self._log_operation_start("bulk_delete_files", count=len(file_hashes))
+
+        deleted: List[str] = []
+        failed: List[Dict[str, str]] = []
+
+        for fh in file_hashes:
+            try:
+                self.delete_file(fh)
+                deleted.append(fh)
+            except Exception as e:
+                failed.append({"file_hash": fh, "error": str(e)})
+
+        self._log_operation_end(
+            "bulk_delete_files", success=True,
+            deleted=len(deleted), failed=len(failed),
+        )
+        return {"deleted": deleted, "failed": failed}
+
+    def bulk_tag_files(self, file_hashes: List[str], tags: List[str]) -> Dict[str, Any]:
+        """Merge tags into existing tag lists for multiple files."""
+        self._log_operation_start("bulk_tag_files", count=len(file_hashes), tags=tags)
+
+        try:
+            result = self.metadata_repo.bulk_update_tags(file_hashes, tags)
+            self._log_operation_end("bulk_tag_files", success=True)
+            return result
+
+        except Exception as e:
+            raise self._handle_error("bulk_tag_files", e)

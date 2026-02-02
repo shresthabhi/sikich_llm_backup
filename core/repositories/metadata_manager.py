@@ -3,9 +3,11 @@
 import os
 import json
 from datetime import datetime
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Any
 from azure.data.tables import TableServiceClient, TableClient
 from azure.core.exceptions import ResourceNotFoundError
+
+from ..models.metadata import FileMetadata
 
 
 class FileMetadataManager:
@@ -42,78 +44,70 @@ class FileMetadataManager:
             # Table already exists, which is fine
             pass
 
-    def save_metadata(self, metadata: Dict) -> None:
+    def save_metadata(self, metadata) -> None:
         """
-        Save file metadata to Table Storage
+        Save file metadata to Table Storage.
 
-        Args:
-            metadata: Dictionary containing file metadata
-                Required fields: file_hash, original_filename, file_size, file_type,
-                                upload_timestamp, blob_name, chunk_ids, status
-                Optional fields: tags, uploader, error_message
+        Accepts either a FileMetadata instance or a plain dict (backward compat).
         """
-        # Validate required fields
-        required_fields = ['file_hash', 'original_filename', 'file_size', 'file_type',
-                          'upload_timestamp', 'blob_name', 'chunk_ids', 'status']
-        for field in required_fields:
-            if field not in metadata:
-                raise ValueError(f"Missing required field: {field}")
+        if isinstance(metadata, FileMetadata):
+            entity = metadata.to_table_entity()
+        elif isinstance(metadata, dict):
+            # Validate required fields
+            required_fields = ['file_hash', 'original_filename', 'file_size', 'file_type',
+                              'upload_timestamp', 'blob_name', 'chunk_ids', 'status']
+            for field in required_fields:
+                if field not in metadata:
+                    raise ValueError(f"Missing required field: {field}")
 
-        # Prepare entity for Table Storage
-        entity = {
-            'PartitionKey': metadata['file_hash'],  # Use hash as partition key
-            'RowKey': metadata['upload_timestamp'],  # Use timestamp as row key
-            'original_filename': metadata['original_filename'],
-            'file_size': metadata['file_size'],
-            'file_type': metadata['file_type'],
-            'blob_name': metadata['blob_name'],
-            'chunk_ids': json.dumps(metadata['chunk_ids']),  # Store as JSON string
-            'status': metadata['status'],
-            'tags': json.dumps(metadata.get('tags', [])),  # Store as JSON string
-            'uploader': metadata.get('uploader', ''),
-            'error_message': metadata.get('error_message', ''),
-        }
+            # Prepare entity for Table Storage
+            entity = {
+                'PartitionKey': metadata['file_hash'],
+                'RowKey': metadata['upload_timestamp'],
+                'original_filename': metadata['original_filename'],
+                'file_size': metadata['file_size'],
+                'file_type': metadata['file_type'],
+                'blob_name': metadata['blob_name'],
+                'chunk_ids': json.dumps(metadata['chunk_ids']),
+                'status': metadata['status'],
+                'tags': json.dumps(metadata.get('tags', [])),
+                'uploader': metadata.get('uploader', ''),
+                'error_message': metadata.get('error_message', ''),
+                # Extensible fields
+                'short_summary': metadata.get('short_summary', ''),
+                'long_summary': metadata.get('long_summary', ''),
+                'extracted_entities': json.dumps(metadata.get('extracted_entities', {})),
+                'custom_fields': json.dumps(metadata.get('custom_fields', {})),
+                # Generated-document fields
+                'document_id': metadata.get('document_id', ''),
+                'template_id': metadata.get('template_id', ''),
+                'generation_date': metadata.get('generation_date', ''),
+                'client_name': metadata.get('client_name', ''),
+                'document_type': metadata.get('document_type', ''),
+                'variables_used': metadata.get('variables_used', ''),
+            }
+        else:
+            raise TypeError(f"Expected FileMetadata or dict, got {type(metadata)}")
 
         # Insert or update entity
         self.table_client.upsert_entity(entity)
 
     def get_file_by_hash(self, file_hash: str) -> Optional[Dict]:
         """
-        Retrieve file metadata by hash
-
-        Args:
-            file_hash: SHA-256 hash of the file
+        Retrieve file metadata by hash.
 
         Returns:
             Dictionary with file metadata, or None if not found
         """
         try:
-            # Query all entities with this partition key (file_hash)
             query_filter = f"PartitionKey eq '{file_hash}'"
             entities = list(self.table_client.query_entities(query_filter))
 
             if not entities:
                 return None
 
-            # Get the most recent entry (should only be one, but just in case)
             entity = entities[0]
-
-            # Convert back to metadata dict
-            metadata = {
-                'file_hash': entity['PartitionKey'],
-                'upload_timestamp': entity['RowKey'],
-                'original_filename': entity['original_filename'],
-                'file_size': entity['file_size'],
-                'file_type': entity['file_type'],
-                'blob_name': entity['blob_name'],
-                'chunk_ids': json.loads(entity['chunk_ids']),
-                'status': entity['status'],
-                'tags': json.loads(entity.get('tags', '[]')),
-                'uploader': entity.get('uploader', ''),
-                'error_message': entity.get('error_message', ''),
-            }
-
-            return metadata
+            return FileMetadata.from_table_entity(entity).to_dict()
 
         except ResourceNotFoundError:
             return None
@@ -123,7 +117,7 @@ class FileMetadataManager:
 
     def list_all_files(self, tags: Optional[List[str]] = None) -> List[Dict]:
         """
-        List all uploaded files with optional tag filtering
+        List all uploaded files with optional tag filtering.
 
         Args:
             tags: Optional list of tags to filter by
@@ -132,25 +126,11 @@ class FileMetadataManager:
             List of file metadata dictionaries
         """
         try:
-            # Get all entities
             entities = list(self.table_client.list_entities())
 
-            # Convert to metadata dicts
             files = []
             for entity in entities:
-                metadata = {
-                    'file_hash': entity['PartitionKey'],
-                    'upload_timestamp': entity['RowKey'],
-                    'original_filename': entity['original_filename'],
-                    'file_size': entity['file_size'],
-                    'file_type': entity['file_type'],
-                    'blob_name': entity['blob_name'],
-                    'chunk_ids': json.loads(entity['chunk_ids']),
-                    'status': entity['status'],
-                    'tags': json.loads(entity.get('tags', '[]')),
-                    'uploader': entity.get('uploader', ''),
-                    'error_message': entity.get('error_message', ''),
-                }
+                metadata = FileMetadata.from_table_entity(entity).to_dict()
 
                 # Filter by tags if provided
                 if tags:
@@ -171,7 +151,7 @@ class FileMetadataManager:
 
     def delete_file(self, file_hash: str) -> Dict:
         """
-        Delete file metadata from Table Storage
+        Delete file metadata from Table Storage.
 
         Args:
             file_hash: SHA-256 hash of the file
@@ -180,13 +160,11 @@ class FileMetadataManager:
             Dictionary with deleted file metadata
         """
         try:
-            # Get metadata before deletion
             metadata = self.get_file_by_hash(file_hash)
 
             if not metadata:
                 raise ValueError(f"File with hash {file_hash} not found")
 
-            # Delete entity
             self.table_client.delete_entity(
                 partition_key=file_hash,
                 row_key=metadata['upload_timestamp']
@@ -199,27 +177,20 @@ class FileMetadataManager:
 
     def update_tags(self, file_hash: str, tags: List[str]) -> None:
         """
-        Update tags for an existing file
-
-        Args:
-            file_hash: SHA-256 hash of the file
-            tags: New list of tags
+        Update tags for an existing file (full replacement).
         """
         try:
-            # Get existing metadata
             metadata = self.get_file_by_hash(file_hash)
 
             if not metadata:
                 raise ValueError(f"File with hash {file_hash} not found")
 
-            # Update tags
             entity = {
                 'PartitionKey': file_hash,
                 'RowKey': metadata['upload_timestamp'],
                 'tags': json.dumps(tags)
             }
 
-            # Merge update (only update tags field)
             self.table_client.update_entity(entity, mode='merge')
 
         except Exception as e:
@@ -227,21 +198,14 @@ class FileMetadataManager:
 
     def update_status(self, file_hash: str, status: str, error_message: str = "") -> None:
         """
-        Update status for an existing file
-
-        Args:
-            file_hash: SHA-256 hash of the file
-            status: New status value
-            error_message: Optional error message
+        Update status for an existing file.
         """
         try:
-            # Get existing metadata
             metadata = self.get_file_by_hash(file_hash)
 
             if not metadata:
                 raise ValueError(f"File with hash {file_hash} not found")
 
-            # Update status
             entity = {
                 'PartitionKey': file_hash,
                 'RowKey': metadata['upload_timestamp'],
@@ -249,8 +213,181 @@ class FileMetadataManager:
                 'error_message': error_message
             }
 
-            # Merge update
             self.table_client.update_entity(entity, mode='merge')
 
         except Exception as e:
             raise Exception(f"Failed to update status: {e}")
+
+    # ------------------------------------------------------------------
+    # New methods for Task 2.1 / 2.2
+    # ------------------------------------------------------------------
+
+    def search_files(
+        self,
+        q: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        file_type: Optional[str] = None,
+        status: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        sort_by: str = "upload_timestamp",
+        sort_order: str = "desc",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """Advanced search with server-side OData filters where possible,
+        client-side filtering for substring/tag matching, and client-side
+        pagination (Azure Table Storage has no OFFSET/LIMIT).
+
+        Returns:
+            {
+                "items": [...],
+                "total": int,
+                "page": int,
+                "page_size": int,
+                "total_pages": int,
+            }
+        """
+        try:
+            # Build OData filter parts for fields Azure Table supports natively
+            odata_parts: List[str] = []
+            if file_type:
+                odata_parts.append(f"file_type eq '{file_type}'")
+            if status:
+                odata_parts.append(f"status eq '{status}'")
+            if date_from:
+                odata_parts.append(f"RowKey ge '{date_from}'")
+            if date_to:
+                odata_parts.append(f"RowKey le '{date_to}'")
+
+            odata_filter = " and ".join(odata_parts) if odata_parts else None
+
+            if odata_filter:
+                entities = list(self.table_client.query_entities(odata_filter))
+            else:
+                entities = list(self.table_client.list_entities())
+
+            # Convert to dicts via FileMetadata
+            results: List[Dict] = []
+            for entity in entities:
+                meta = FileMetadata.from_table_entity(entity).to_dict()
+
+                # Client-side: filename substring search
+                if q and q.lower() not in meta.get("original_filename", "").lower():
+                    continue
+
+                # Client-side: tag filtering (any match)
+                if tags:
+                    file_tags = set(meta.get("tags", []))
+                    if not any(t in file_tags for t in tags):
+                        continue
+
+                results.append(meta)
+
+            # Sorting
+            reverse = sort_order == "desc"
+            results.sort(key=lambda x: x.get(sort_by, ""), reverse=reverse)
+
+            # Pagination
+            total = len(results)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            page = max(1, min(page, total_pages))
+            start = (page - 1) * page_size
+            end = start + page_size
+            page_items = results[start:end]
+
+            return {
+                "items": page_items,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": total_pages,
+            }
+
+        except Exception as e:
+            print(f"Error searching files: {e}")
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": 0,
+            }
+
+    def bulk_delete(self, file_hashes: List[str]) -> Dict[str, Any]:
+        """Delete metadata for multiple file hashes.
+
+        Returns:
+            {"deleted": [...], "failed": [...]}
+        """
+        deleted: List[str] = []
+        failed: List[Dict[str, str]] = []
+
+        for fh in file_hashes:
+            try:
+                self.delete_file(fh)
+                deleted.append(fh)
+            except Exception as e:
+                failed.append({"file_hash": fh, "error": str(e)})
+
+        return {"deleted": deleted, "failed": failed}
+
+    def bulk_update_tags(self, file_hashes: List[str], tags: List[str]) -> Dict[str, Any]:
+        """Merge *tags* into existing tag lists for multiple files.
+
+        Returns:
+            {"updated": [...], "failed": [...]}
+        """
+        updated: List[str] = []
+        failed: List[Dict[str, str]] = []
+
+        for fh in file_hashes:
+            try:
+                meta = self.get_file_by_hash(fh)
+                if not meta:
+                    failed.append({"file_hash": fh, "error": "Not found"})
+                    continue
+
+                existing_tags = set(meta.get("tags", []))
+                merged = list(existing_tags | set(tags))
+
+                entity = {
+                    "PartitionKey": fh,
+                    "RowKey": meta["upload_timestamp"],
+                    "tags": json.dumps(merged),
+                }
+                self.table_client.update_entity(entity, mode="merge")
+                updated.append(fh)
+
+            except Exception as e:
+                failed.append({"file_hash": fh, "error": str(e)})
+
+        return {"updated": updated, "failed": failed}
+
+    def update_custom_fields(self, file_hash: str, custom_fields: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge *custom_fields* into the existing ``custom_fields`` JSON column.
+
+        Returns:
+            The merged custom_fields dict.
+        """
+        meta = self.get_file_by_hash(file_hash)
+        if not meta:
+            raise ValueError(f"File with hash {file_hash} not found")
+
+        existing = meta.get("custom_fields", {})
+        if isinstance(existing, str):
+            try:
+                existing = json.loads(existing)
+            except (json.JSONDecodeError, TypeError):
+                existing = {}
+
+        merged = {**existing, **custom_fields}
+
+        entity = {
+            "PartitionKey": file_hash,
+            "RowKey": meta["upload_timestamp"],
+            "custom_fields": json.dumps(merged),
+        }
+        self.table_client.update_entity(entity, mode="merge")
+
+        return merged

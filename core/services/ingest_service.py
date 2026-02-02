@@ -9,6 +9,7 @@ from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from .base_service import BaseService
+from ..models.metadata import FileMetadata
 from ..repositories import MetadataRepository, BlobRepository
 from ..processing.file_processor import MultiFormatProcessor
 from ..processing.deduplication import DeduplicationService
@@ -278,17 +279,18 @@ class IngestService(BaseService):
             if progress_callback:
                 progress_callback(idx, total_files, f"Saving metadata: {file.name}...")
 
-            self.metadata_repo.save({
-                'file_hash': file_hash,
-                'original_filename': file.name,
-                'file_size': len(file.getvalue()),
-                'file_type': file_type,
-                'tags': tags or [],
-                'blob_name': blob_name,
-                'chunk_ids': chunk_ids,
-                'status': 'indexed',
-                'upload_timestamp': datetime.utcnow().isoformat()
-            })
+            file_metadata = FileMetadata(
+                file_hash=file_hash,
+                original_filename=file.name,
+                file_size=len(file.getvalue()),
+                file_type=file_type,
+                tags=tags or [],
+                blob_name=blob_name,
+                chunk_ids=chunk_ids,
+                status='indexed',
+                upload_timestamp=datetime.utcnow().isoformat(),
+            )
+            self.metadata_repo.save(file_metadata.to_dict())
 
             self.logger.info(f"[{idx}/{total_files}] ✅ Successfully processed {file.name}")
 

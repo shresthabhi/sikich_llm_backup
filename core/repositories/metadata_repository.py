@@ -1,6 +1,6 @@
 """Azure Table Storage implementation of MetadataRepository"""
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from .metadata_manager import FileMetadataManager
 from .base_repository import MetadataRepository
 
@@ -112,3 +112,32 @@ class AzureTableMetadataRepository(MetadataRepository):
         """
         self.manager.update_status(file_hash, status, error_message)
         return True
+
+    def search(
+        self,
+        q: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        file_type: Optional[str] = None,
+        status: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        sort_by: str = "upload_timestamp",
+        sort_order: str = "desc",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        return self.manager.search_files(
+            q=q, tags=tags, file_type=file_type, status=status,
+            date_from=date_from, date_to=date_to,
+            sort_by=sort_by, sort_order=sort_order,
+            page=page, page_size=page_size,
+        )
+
+    def bulk_delete(self, file_hashes: List[str]) -> Dict[str, Any]:
+        return self.manager.bulk_delete(file_hashes)
+
+    def bulk_update_tags(self, file_hashes: List[str], tags: List[str]) -> Dict[str, Any]:
+        return self.manager.bulk_update_tags(file_hashes, tags)
+
+    def update_custom_fields(self, file_hash: str, custom_fields: Dict[str, Any]) -> Dict[str, Any]:
+        return self.manager.update_custom_fields(file_hash, custom_fields)
