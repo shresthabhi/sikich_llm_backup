@@ -273,6 +273,8 @@ resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment !=
   properties: {
     serverFarmId: appServicePlan.id
     httpsOnly: true
+    clientAffinityEnabled: false
+    acrUseManagedIdentityCreds: true
 
     siteConfig: {
       linuxFxVersion: containerImage
