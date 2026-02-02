@@ -65,9 +65,9 @@ var skuMap = {
     capacity: 1
   }
   prod: {
-    name: 'P1V2'
-    tier: 'PremiumV2'
-    capacity: 2
+    name: 'S1'
+    tier: 'Standard'
+    capacity: 1
   }
 }
 
