@@ -81,8 +81,9 @@ var appInsightsName = '${fullAppName}-insights'
 // Determine container image source
 var useACR = !empty(acrName)
 var containerImage = useACR
-  ? '${acrName}.azurecr.io/${imageName}:${imageTag}'
+  ? 'DOCKER|${acrName}.azurecr.io/${imageName}:${imageTag}'
   : 'DOCKER|${imageName}:${imageTag}'
+
 
 // ============================================================================
 // Log Analytics Workspace
