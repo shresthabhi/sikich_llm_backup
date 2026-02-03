@@ -16,11 +16,11 @@ import type {
 
 export function listDocuments(tags?: string): Promise<DocumentMeta[]> {
   const params = tags ? `?tags=${encodeURIComponent(tags)}` : "";
-  return apiFetch<DocumentMeta[]>(`/api/documents${params}`);
+  return apiFetch<DocumentMeta[]>(`/documents${params}`);
 }
 
 export function getDocument(fileHash: string): Promise<DocumentMeta> {
-  return apiFetch<DocumentMeta>(`/api/documents/${fileHash}`);
+  return apiFetch<DocumentMeta>(`/documents/${fileHash}`);
 }
 
 /* ── Search ───────────────────────────────────────────── */
@@ -32,7 +32,7 @@ export function searchDocuments(
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== "") qs.set(k, String(v));
   }
-  return apiFetch<PaginatedDocuments>(`/api/documents/search?${qs}`);
+  return apiFetch<PaginatedDocuments>(`/documents/search?${qs}`);
 }
 
 /* ── Upload ───────────────────────────────────────────── */
@@ -44,13 +44,13 @@ export function uploadDocuments(
   const form = new FormData();
   files.forEach((f) => form.append("files", f));
   if (tags) form.append("tags", tags);
-  return apiUpload<UploadResult>("/api/documents/upload", form);
+  return apiUpload<UploadResult>("/documents/upload", form);
 }
 
 /* ── Delete ───────────────────────────────────────────── */
 
 export function deleteDocument(fileHash: string): Promise<{ deleted: boolean }> {
-  return apiFetch<{ deleted: boolean }>(`/api/documents/${fileHash}`, {
+  return apiFetch<{ deleted: boolean }>(`/documents/${fileHash}`, {
     method: "DELETE",
   });
 }
@@ -61,7 +61,7 @@ export function updateTags(
   fileHash: string,
   body: TagsUpdateRequest,
 ): Promise<DocumentMeta> {
-  return apiFetch<DocumentMeta>(`/api/documents/${fileHash}/tags`, {
+  return apiFetch<DocumentMeta>(`/documents/${fileHash}/tags`, {
     method: "PATCH",
     body: JSON.stringify(body),
   });
@@ -72,14 +72,14 @@ export function updateTags(
 export function bulkDelete(
   body: BulkDeleteRequest,
 ): Promise<BulkOperationResult> {
-  return apiFetch<BulkOperationResult>("/api/documents/bulk-delete", {
+  return apiFetch<BulkOperationResult>("/documents/bulk-delete", {
     method: "POST",
     body: JSON.stringify(body),
   });
 }
 
 export function bulkTag(body: BulkTagRequest): Promise<BulkOperationResult> {
-  return apiFetch<BulkOperationResult>("/api/documents/bulk-tag", {
+  return apiFetch<BulkOperationResult>("/documents/bulk-tag", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -90,7 +90,7 @@ export function bulkTag(body: BulkTagRequest): Promise<BulkOperationResult> {
 export function generateDocument(
   body: GenerateDocumentRequest,
 ): Promise<GenerateDocumentResult> {
-  return apiFetch<GenerateDocumentResult>("/api/documents/generate", {
+  return apiFetch<GenerateDocumentResult>("/documents/generate", {
     method: "POST",
     body: JSON.stringify(body),
   });
