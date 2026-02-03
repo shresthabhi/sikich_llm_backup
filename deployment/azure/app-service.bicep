@@ -285,86 +285,104 @@ resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment !=
         {
           name: 'APPINSIGHTS_INSTRUMENTATIONKEY'
           value: appInsights.properties.InstrumentationKey
+          slotSetting: true
         }
         {
           name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
           value: appInsights.properties.ConnectionString
+          slotSetting: true
         }
         {
           name: 'ApplicationInsightsAgent_EXTENSION_VERSION'
           value: '~3'
+          slotSetting: true
         }
 
         // Azure OpenAI
         {
           name: 'AZURE_OPENAI_API_KEY'
           value: azureOpenAIKey
+          slotSetting: true
         }
         {
           name: 'AZURE_OPENAI_ENDPOINT'
           value: azureOpenAIEndpoint
+          slotSetting: true
         }
         {
           name: 'AZURE_OPENAI_CHAT_DEPLOYMENT'
           value: azureOpenAIChatDeployment
+          slotSetting: true
         }
         {
           name: 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT'
           value: azureOpenAIEmbeddingDeployment
+          slotSetting: true
         }
 
         // Azure AI Search
         {
           name: 'AZURE_SEARCH_ENDPOINT'
           value: azureSearchEndpoint
+          slotSetting: true
         }
         {
           name: 'AZURE_SEARCH_KEY'
           value: azureSearchKey
+          slotSetting: true
         }
         {
           name: 'AZURE_SEARCH_INDEX_NAME'
           value: azureSearchIndexName
+          slotSetting: true
         }
 
         // Azure Storage
         {
           name: 'AZURE_STORAGE_CONNECTION_STRING'
           value: azureStorageConnectionString
+          slotSetting: true
         }
         {
           name: 'AZURE_STORAGE_CONTAINER'
           value: azureStorageContainer
+          slotSetting: true
         }
 
         // Azure Table Storage
         {
           name: 'AZURE_METADATA_TABLE_NAME'
           value: azureMetadataTableName
+          slotSetting: true
         }
 
         // Application Configuration
         {
           name: 'SIKICH_LOG_LEVEL'
           value: sikichLogLevel
+          slotSetting: true
         }
 
         // Docker settings
         {
           name: 'DOCKER_REGISTRY_SERVER_URL'
           value: useACR ? 'https://${acrName}.azurecr.io' : ''
+          slotSetting: true
         }
         {
           name: 'DOCKER_ENABLE_CI'
           value: 'true'
+          slotSetting: true
         }
         {
           name: 'WEBSITES_ENABLE_APP_SERVICE_STORAGE'
           value: 'false'
+          slotSetting: true
         }
         {
           name: 'WEBSITES_PORT'
           value: '8000'
+          slotSetting: true
         }
       ]
     }

@@ -100,7 +100,7 @@ export default function FileTable({
                   />
                 </td>
                 <td className="px-4 py-3 font-medium text-gray-900 truncate max-w-xs">
-                  {f.filename}
+                  {f.original_filename}
                 </td>
                 <td className="px-4 py-3 text-gray-500 uppercase">
                   {f.file_type ?? "--"}

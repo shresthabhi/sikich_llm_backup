@@ -21,7 +21,7 @@ export default function MessageBubble({ message }: { message: ChatMessage }) {
         }`}
       >
         <div
-          className="text-sm leading-relaxed whitespace-pre-wrap"
+          className="text-sm leading-relaxed whitespace-pre-wrap break-words"
           dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }}
         />
 

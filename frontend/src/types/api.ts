@@ -10,7 +10,7 @@ export interface APIResponse<T = unknown> {
 
 export interface DocumentMeta {
   file_hash: string;
-  filename: string;
+  original_filename: string;
   file_type: string | null;
   file_size: number | null;
   tags: string[];
