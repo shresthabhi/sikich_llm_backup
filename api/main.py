@@ -21,23 +21,33 @@ logging.basicConfig(
     format="%(asctime)s %(name)s %(levelname)s %(message)s",
 )
 
-app = FastAPI(
+# Create the main app that will serve the API
+api_app = FastAPI(
     title=API_TITLE,
     version=API_VERSION,
     debug=API_DEBUG,
 )
 
 # --- Middleware (order matters: last added = outermost) ---
-add_cors(app)
-app.add_middleware(RequestLoggingMiddleware)
-add_error_handlers(app)
+add_cors(api_app)
+api_app.add_middleware(RequestLoggingMiddleware)
+add_error_handlers(api_app)
 
 # --- API Routers ---
-# Note: We mount the API routers under "/api" to avoid conflicts with the frontend
-app.include_router(health.router, prefix="/api")
-app.include_router(documents.router, prefix="/api")
-app.include_router(query.router, prefix="/api")
-app.include_router(templates.router, prefix="/api")
+# These are included in the api_app, which will be mounted under /api
+api_app.include_router(health.router)
+api_app.include_router(documents.router)
+api_app.include_router(query.router)
+api_app.include_router(templates.router)
+
+
+# --- Root Application ---
+# This is the main application that the server will run.
+# It will serve the frontend and mount the API app under /api.
+app = FastAPI()
+
+# Mount the API application at /api
+app.mount("/api", api_app)
 
 
 # --- Static Files (Frontend) ---

@@ -10,11 +10,14 @@ class ApiError extends Error {
   }
 }
 
+// Prepend /api to all API requests
+const apiPath = (path: string) => `/api${path}`;
+
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiPath(path), {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -43,7 +46,7 @@ export async function apiUpload<T>(
   path: string,
   formData: FormData,
 ): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiPath(path), {
     method: "POST",
     body: formData,
   });
