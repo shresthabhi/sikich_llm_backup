@@ -54,7 +54,7 @@ export default function DocumentsPage() {
           {docs.map((d) => (
             <DocumentCard
               key={d.file_hash}
-              filename={d.filename}
+              filename={d.original_filename}
               clientName={d.custom_fields?.client_name as string | undefined}
               generationDate={d.created_at ?? undefined}
               templateId={d.custom_fields?.template_id as string | undefined}
