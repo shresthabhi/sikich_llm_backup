@@ -5,7 +5,7 @@ from fastapi import APIRouter
 from api.dependencies import get_orchestrator
 from api.schemas.responses import APIResponse
 
-router = APIRouter(prefix="/api/templates", tags=["templates"])
+router = APIRouter(prefix="/templates", tags=["templates"])
 
 
 @router.get("", response_model=APIResponse)

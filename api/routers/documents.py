@@ -16,7 +16,7 @@ from api.schemas.documents import (
 )
 from api.schemas.responses import APIResponse
 
-router = APIRouter(prefix="/api/documents", tags=["documents"])
+router = APIRouter(prefix="/documents", tags=["documents"])
 
 
 # ---- POST /api/documents/upload ----------------------------------------

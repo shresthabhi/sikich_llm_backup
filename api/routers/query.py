@@ -6,7 +6,7 @@ from api.dependencies import get_orchestrator
 from api.schemas.query import QueryRequest, QueryResult
 from api.schemas.responses import APIResponse
 
-router = APIRouter(prefix="/api/query", tags=["query"])
+router = APIRouter(prefix="/query", tags=["query"])
 
 
 @router.post("", response_model=APIResponse)
