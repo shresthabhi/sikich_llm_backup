@@ -281,12 +281,91 @@ resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment !=
       alwaysOn: true
 
       appSettings: [
-        // Same configuration as production but marked as staging
+        // Application Insights
         {
-          name: 'ENVIRONMENT'
-          value: 'staging-slot'
+          name: 'APPINSIGHTS_INSTRUMENTATIONKEY'
+          value: appInsights.properties.InstrumentationKey
         }
-        // Inherit all other settings from parent
+        {
+          name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
+          value: appInsights.properties.ConnectionString
+        }
+        {
+          name: 'ApplicationInsightsAgent_EXTENSION_VERSION'
+          value: '~3'
+        }
+
+        // Azure OpenAI
+        {
+          name: 'AZURE_OPENAI_API_KEY'
+          value: azureOpenAIKey
+        }
+        {
+          name: 'AZURE_OPENAI_ENDPOINT'
+          value: azureOpenAIEndpoint
+        }
+        {
+          name: 'AZURE_OPENAI_CHAT_DEPLOYMENT'
+          value: azureOpenAIChatDeployment
+        }
+        {
+          name: 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT'
+          value: azureOpenAIEmbeddingDeployment
+        }
+
+        // Azure AI Search
+        {
+          name: 'AZURE_SEARCH_ENDPOINT'
+          value: azureSearchEndpoint
+        }
+        {
+          name: 'AZURE_SEARCH_KEY'
+          value: azureSearchKey
+        }
+        {
+          name: 'AZURE_SEARCH_INDEX_NAME'
+          value: azureSearchIndexName
+        }
+
+        // Azure Storage
+        {
+          name: 'AZURE_STORAGE_CONNECTION_STRING'
+          value: azureStorageConnectionString
+        }
+        {
+          name: 'AZURE_STORAGE_CONTAINER'
+          value: azureStorageContainer
+        }
+
+        // Azure Table Storage
+        {
+          name: 'AZURE_METADATA_TABLE_NAME'
+          value: azureMetadataTableName
+        }
+
+        // Application Configuration
+        {
+          name: 'SIKICH_LOG_LEVEL'
+          value: sikichLogLevel
+        }
+
+        // Docker settings
+        {
+          name: 'DOCKER_REGISTRY_SERVER_URL'
+          value: useACR ? 'https://${acrName}.azurecr.io' : ''
+        }
+        {
+          name: 'DOCKER_ENABLE_CI'
+          value: 'true'
+        }
+        {
+          name: 'WEBSITES_ENABLE_APP_SERVICE_STORAGE'
+          value: 'false'
+        }
+        {
+          name: 'WEBSITES_PORT'
+          value: '8000'
+        }
       ]
     }
   }
