@@ -10,6 +10,8 @@ import type {
   BulkTagRequest,
   GenerateDocumentRequest,
   GenerateDocumentResult,
+  ReprocessRequest,
+  ReprocessResult,
 } from "@/types/api";
 
 /* ── List & Get ───────────────────────────────────────── */
@@ -91,6 +93,17 @@ export function generateDocument(
   body: GenerateDocumentRequest,
 ): Promise<GenerateDocumentResult> {
   return apiFetch<GenerateDocumentResult>("/documents/generate", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/* ── Reprocess ───────────────────────────────────────── */
+
+export function submitReprocess(
+  body: ReprocessRequest,
+): Promise<ReprocessResult> {
+  return apiFetch<ReprocessResult>("/reprocess", {
     method: "POST",
     body: JSON.stringify(body),
   });
