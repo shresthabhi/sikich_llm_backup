@@ -1,9 +1,7 @@
 """Tests for core/processing/file_processor.py"""
 
 import pytest
-import os
-import tempfile
-from unittest.mock import patch, MagicMock, Mock
+from unittest.mock import patch, MagicMock
 from langchain_core.documents import Document
 
 
