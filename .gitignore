@@ -12,3 +12,8 @@ doubts.txt
 
 /static/
 
+.vite
+.ruff_cache
+.pytest_cache
+
+/docs/
