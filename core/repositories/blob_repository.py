@@ -60,6 +60,17 @@ class AzureBlobRepository(BlobRepository):
 
         return blob_client.url
 
+    def download(self, blob_name: str) -> Optional[bytes]:
+        """Download blob content from Azure Blob Storage."""
+        try:
+            blob_client = self.blob_service.get_blob_client(
+                container=self.container_name,
+                blob=blob_name
+            )
+            return blob_client.download_blob().readall()
+        except Exception:
+            return None
+
     def delete(self, blob_name: str) -> bool:
         """
         Delete blob from Azure Blob Storage.
