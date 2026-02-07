@@ -190,8 +190,8 @@ export default function FileTable({
               <>
                 <tr
                   key={f.file_hash}
-                  className={`hover:bg-gray-50 ${devMode ? "cursor-pointer" : ""} ${expandedHash === f.file_hash ? "bg-blue-50" : ""}`}
-                  onClick={devMode ? () => setExpandedHash(expandedHash === f.file_hash ? null : f.file_hash) : undefined}
+                  className={`hover:bg-gray-50 cursor-pointer ${expandedHash === f.file_hash ? "bg-blue-50" : ""}`}
+                  onClick={() => setExpandedHash(expandedHash === f.file_hash ? null : f.file_hash)}
                 >
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <input
@@ -203,14 +203,12 @@ export default function FileTable({
                   </td>
                   <td className="px-4 py-3 font-medium text-gray-900 truncate max-w-xs">
                     <div className="flex items-center gap-1.5">
-                      {devMode && (
-                        <svg
-                          className={`h-3.5 w-3.5 text-gray-400 transition-transform flex-shrink-0 ${expandedHash === f.file_hash ? "rotate-90" : ""}`}
-                          fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                        >
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                        </svg>
-                      )}
+                      <svg
+                        className={`h-3.5 w-3.5 text-gray-400 transition-transform flex-shrink-0 ${expandedHash === f.file_hash ? "rotate-90" : ""}`}
+                        fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                      </svg>
                       {f.original_filename}
                     </div>
                   </td>
@@ -242,7 +240,7 @@ export default function FileTable({
                     {formatDate(f.upload_timestamp)}
                   </td>
                 </tr>
-                {devMode && expandedHash === f.file_hash && (
+                {expandedHash === f.file_hash && (
                   <DetailRow key={`${f.file_hash}-detail`} file={f} colSpan={colCount} />
                 )}
               </>
