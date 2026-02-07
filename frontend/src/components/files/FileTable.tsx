@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DocumentMeta } from "@/types/api";
 import { useFileStore } from "@/stores/fileStore";
 import { useUpdateTags } from "@/hooks/useDocuments";
@@ -13,6 +14,7 @@ interface FileTableProps {
   totalPages: number;
   onPageChange: (p: number) => void;
   isLoading: boolean;
+  devMode?: boolean;
 }
 
 function formatSize(bytes: number | null) {
@@ -37,6 +39,95 @@ const statusColors: Record<string, "green" | "gray" | "red"> = {
   failed: "red",
 };
 
+/** Count how many enrichment steps have been completed. */
+function enrichmentCount(f: DocumentMeta): number {
+  let count = 0;
+  if (f.short_summary) count++;
+  if (f.long_summary) count++;
+  if (f.extracted_entities && Object.keys(f.extracted_entities).length > 0) count++;
+  if (f.client_name) count++;
+  const pv = f.processing_versions ?? {};
+  if (pv.graph_population) count++;
+  return count;
+}
+
+function EnrichmentBadge({ file }: { file: DocumentMeta }) {
+  const count = enrichmentCount(file);
+  if (count === 0) return <Badge color="gray">none</Badge>;
+  if (count <= 2) return <Badge color="blue">{`${count}/5`}</Badge>;
+  return <Badge color="green">{`${count}/5`}</Badge>;
+}
+
+/** Expandable detail row showing enrichment metadata for a file. */
+function DetailRow({ file, colSpan }: { file: DocumentMeta; colSpan: number }) {
+  const entities = file.extracted_entities ?? {};
+  const pv = file.processing_versions ?? {};
+
+  return (
+    <tr>
+      <td colSpan={colSpan} className="bg-gray-50 px-6 py-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-sm">
+          {/* Left column */}
+          <div className="space-y-3">
+            <div>
+              <h4 className="font-medium text-gray-700 mb-1">Client Name</h4>
+              <p className="text-gray-600">{file.client_name || <span className="italic text-gray-400">Not extracted</span>}</p>
+            </div>
+
+            <div>
+              <h4 className="font-medium text-gray-700 mb-1">Short Summary</h4>
+              <p className="text-gray-600 whitespace-pre-wrap">
+                {file.short_summary || <span className="italic text-gray-400">Not generated</span>}
+              </p>
+            </div>
+
+            <div>
+              <h4 className="font-medium text-gray-700 mb-1">Long Summary</h4>
+              <p className="text-gray-600 whitespace-pre-wrap text-xs leading-relaxed max-h-40 overflow-y-auto">
+                {file.long_summary || <span className="italic text-gray-400">Not generated</span>}
+              </p>
+            </div>
+          </div>
+
+          {/* Right column */}
+          <div className="space-y-3">
+            <div>
+              <h4 className="font-medium text-gray-700 mb-1">Extracted Entities</h4>
+              {Object.keys(entities).length > 0 ? (
+                <dl className="space-y-1 text-xs">
+                  {Object.entries(entities).map(([k, v]) => (
+                    <div key={k} className="flex gap-2">
+                      <dt className="font-medium text-gray-500 min-w-[100px]">{k}:</dt>
+                      <dd className="text-gray-600">{v == null ? "\u2014" : String(v)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : (
+                <p className="text-xs italic text-gray-400">Not extracted</p>
+              )}
+            </div>
+
+            <div>
+              <h4 className="font-medium text-gray-700 mb-1">Processing Versions</h4>
+              {Object.keys(pv).length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {Object.entries(pv).map(([step, ver]) => (
+                    <span key={step} className="inline-flex items-center rounded bg-gray-200 px-2 py-0.5 text-xs text-gray-700">
+                      {step}: {ver}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs italic text-gray-400">No processing recorded</p>
+              )}
+            </div>
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
 export default function FileTable({
   items,
   total,
@@ -44,11 +135,16 @@ export default function FileTable({
   totalPages,
   onPageChange,
   isLoading,
+  devMode = false,
 }: FileTableProps) {
   const { selectedHashes, toggleHash, selectAll, clearSelection } = useFileStore();
   const updateTags = useUpdateTags();
+  const [expandedHash, setExpandedHash] = useState<string | null>(null);
 
   const allSelected = items.length > 0 && items.every((f) => selectedHashes.has(f.file_hash));
+
+  // Column count changes based on dev mode (for detail row colspan)
+  const colCount = devMode ? 8 : 7;
 
   if (isLoading) {
     return (
@@ -84,47 +180,72 @@ export default function FileTable({
               <th className="px-4 py-3 w-20">Type</th>
               <th className="px-4 py-3 w-24">Size</th>
               <th className="px-4 py-3 w-24">Status</th>
+              {devMode && <th className="px-4 py-3 w-24">Enriched</th>}
               <th className="px-4 py-3">Tags</th>
               <th className="px-4 py-3 w-28">Uploaded</th>
             </tr>
           </thead>
           <tbody className="divide-y">
             {items.map((f) => (
-              <tr key={f.file_hash} className="hover:bg-gray-50">
-                <td className="px-4 py-3">
-                  <input
-                    type="checkbox"
-                    checked={selectedHashes.has(f.file_hash)}
-                    onChange={() => toggleHash(f.file_hash)}
-                    className="rounded border-gray-300"
-                  />
-                </td>
-                <td className="px-4 py-3 font-medium text-gray-900 truncate max-w-xs">
-                  {f.original_filename}
-                </td>
-                <td className="px-4 py-3 text-gray-500 uppercase">
-                  {f.file_type ?? "--"}
-                </td>
-                <td className="px-4 py-3 text-gray-500">
-                  {formatSize(f.file_size)}
-                </td>
-                <td className="px-4 py-3">
-                  <Badge color={statusColors[f.status ?? ""] ?? "gray"}>
-                    {f.status ?? "unknown"}
-                  </Badge>
-                </td>
-                <td className="px-4 py-3">
-                  <TagEditor
-                    tags={f.tags}
-                    onChange={(tags) =>
-                      updateTags.mutate({ fileHash: f.file_hash, tags })
-                    }
-                  />
-                </td>
-                <td className="px-4 py-3 text-gray-500">
-                  {formatDate(f.created_at)}
-                </td>
-              </tr>
+              <>
+                <tr
+                  key={f.file_hash}
+                  className={`hover:bg-gray-50 ${devMode ? "cursor-pointer" : ""} ${expandedHash === f.file_hash ? "bg-blue-50" : ""}`}
+                  onClick={devMode ? () => setExpandedHash(expandedHash === f.file_hash ? null : f.file_hash) : undefined}
+                >
+                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      checked={selectedHashes.has(f.file_hash)}
+                      onChange={() => toggleHash(f.file_hash)}
+                      className="rounded border-gray-300"
+                    />
+                  </td>
+                  <td className="px-4 py-3 font-medium text-gray-900 truncate max-w-xs">
+                    <div className="flex items-center gap-1.5">
+                      {devMode && (
+                        <svg
+                          className={`h-3.5 w-3.5 text-gray-400 transition-transform flex-shrink-0 ${expandedHash === f.file_hash ? "rotate-90" : ""}`}
+                          fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                        </svg>
+                      )}
+                      {f.original_filename}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-gray-500 uppercase">
+                    {f.file_type ?? "--"}
+                  </td>
+                  <td className="px-4 py-3 text-gray-500">
+                    {formatSize(f.file_size)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <Badge color={statusColors[f.status ?? ""] ?? "gray"}>
+                      {f.status ?? "unknown"}
+                    </Badge>
+                  </td>
+                  {devMode && (
+                    <td className="px-4 py-3">
+                      <EnrichmentBadge file={f} />
+                    </td>
+                  )}
+                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                    <TagEditor
+                      tags={f.tags}
+                      onChange={(tags) =>
+                        updateTags.mutate({ fileHash: f.file_hash, tags })
+                      }
+                    />
+                  </td>
+                  <td className="px-4 py-3 text-gray-500">
+                    {formatDate(f.upload_timestamp)}
+                  </td>
+                </tr>
+                {devMode && expandedHash === f.file_hash && (
+                  <DetailRow key={`${f.file_hash}-detail`} file={f} colSpan={colCount} />
+                )}
+              </>
             ))}
           </tbody>
         </table>
