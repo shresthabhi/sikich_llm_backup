@@ -5,6 +5,7 @@ from langchain_community.vectorstores import AzureSearch
 
 from .base_service import BaseService
 from ..repositories import MetadataRepository, BlobRepository
+from ..repositories.graph_repository import GraphRepository
 
 
 class FileService(BaseService):
@@ -21,7 +22,8 @@ class FileService(BaseService):
         self,
         metadata_repo: MetadataRepository,
         blob_repo: BlobRepository,
-        vector_store: AzureSearch
+        vector_store: AzureSearch,
+        graph_repo: Optional[GraphRepository] = None,
     ):
         """
         Initialize file service with dependencies.
@@ -30,12 +32,14 @@ class FileService(BaseService):
             metadata_repo: Repository for file metadata operations
             blob_repo: Repository for blob storage operations
             vector_store: Azure AI Search vector store (for chunk deletion)
+            graph_repo: Optional Cosmos DB Gremlin graph repository
         """
         super().__init__("file_service")
 
         self.metadata_repo = metadata_repo
         self.blob_repo = blob_repo
         self.vector_store = vector_store
+        self.graph_repo = graph_repo
 
     def list_files(self, tags: Optional[List[str]] = None) -> List[Dict]:
         """
@@ -102,7 +106,15 @@ class FileService(BaseService):
             self.blob_repo.delete(metadata['blob_name'])
             self.logger.info(f"Deleted blob: {metadata['blob_name']}")
 
-            # 4. Delete metadata
+            # 4. Delete from graph database (if configured)
+            if self.graph_repo:
+                try:
+                    self.graph_repo.delete_document_and_edges(file_hash)
+                    self.logger.info(f"Deleted graph data for: {filename}")
+                except Exception as e:
+                    self.logger.warning(f"Could not delete graph data for {file_hash}: {e}")
+
+            # 5. Delete metadata
             self.metadata_repo.delete(file_hash)
             self.logger.info(f"Successfully deleted file: {filename}")
 
