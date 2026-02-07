@@ -146,6 +146,35 @@ class MetadataRepository(ABC):
         """
         pass
 
+    @abstractmethod
+    def find_files_without_version(self, process_name: str, target_version: str) -> List[Dict]:
+        """
+        Find files that do not have a specific processing version stamped.
+
+        Args:
+            process_name: The processing step key (e.g., "summarization")
+            target_version: The version string to check for
+
+        Returns:
+            List of metadata dicts for files missing the target version
+        """
+        pass
+
+    @abstractmethod
+    def update_metadata(self, file_hash: str, updates: Dict[str, Any]) -> bool:
+        """
+        Merge arbitrary field updates into an existing metadata record.
+
+        Args:
+            file_hash: SHA-256 hash of the file
+            updates: Dict of field names to new values (JSON-serialisable dicts
+                     are automatically encoded)
+
+        Returns:
+            True if successful
+        """
+        pass
+
 
 class BlobRepository(ABC):
     """
@@ -195,6 +224,18 @@ class BlobRepository(ABC):
 
         Returns:
             SAS URL string or None if blob not found
+        """
+        pass
+
+    @abstractmethod
+    def download(self, blob_name: str) -> Optional[bytes]:
+        """Download blob content.
+
+        Args:
+            blob_name: Name of the blob
+
+        Returns:
+            Blob content as bytes, or None if not found
         """
         pass
 
