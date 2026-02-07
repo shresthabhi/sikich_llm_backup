@@ -9,6 +9,12 @@ interface ChatState {
   toggleAgentMode: () => void;
   addUserMessage: (content: string) => void;
   addAssistantMessage: (content: string, sources?: SourceItem[]) => void;
+  /** Start a new streaming assistant message (returns the message id). */
+  startStreamingMessage: () => string;
+  /** Append a token to the currently-streaming message. */
+  appendToken: (id: string, token: string) => void;
+  /** Finalize a streaming message with sources. */
+  finalizeStream: (id: string, sources?: SourceItem[]) => void;
   setLoading: (v: boolean) => void;
   clearMessages: () => void;
 }
@@ -16,7 +22,7 @@ interface ChatState {
 let nextId = 0;
 const makeId = () => `msg-${++nextId}-${Date.now()}`;
 
-export const useChatStore = create<ChatState>((set) => ({
+export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   agentMode: true,
   isLoading: false,
@@ -43,6 +49,31 @@ export const useChatStore = create<ChatState>((set) => ({
           timestamp: Date.now(),
         },
       ],
+    })),
+
+  startStreamingMessage: () => {
+    const id = makeId();
+    set((s) => ({
+      messages: [
+        ...s.messages,
+        { id, role: "assistant", content: "", timestamp: Date.now() },
+      ],
+    }));
+    return id;
+  },
+
+  appendToken: (id, token) =>
+    set((s) => ({
+      messages: s.messages.map((m) =>
+        m.id === id ? { ...m, content: m.content + token } : m,
+      ),
+    })),
+
+  finalizeStream: (id, sources) =>
+    set((s) => ({
+      messages: s.messages.map((m) =>
+        m.id === id ? { ...m, sources } : m,
+      ),
     })),
 
   setLoading: (isLoading) => set({ isLoading }),
