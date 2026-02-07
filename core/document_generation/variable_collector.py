@@ -1,6 +1,6 @@
 """Multi-turn variable collection for document generation"""
 
-from typing import Dict, List, Optional, Any
+from typing import Dict, Optional, Any
 from core.utils.logger import setup_logger
 from .template_manager import TemplateManager, TemplateVariable
 
@@ -124,7 +124,7 @@ Return ONLY the extracted value, no explanation."""
         if variable.type == 'number':
             try:
                 return float(extracted)
-            except:
+            except Exception:
                 self.logger.warning(f"Failed to convert to number: {extracted}")
                 return 0
 
