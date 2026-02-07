@@ -107,7 +107,7 @@ class MultiFormatProcessor:
             loader = UnstructuredFileLoader(file_path)
             documents = loader.load()
             return documents
-        except Exception as e:
+        except Exception:
             # Fallback to PyPDFLoader
             try:
                 from langchain_community.document_loaders import PyPDFLoader
