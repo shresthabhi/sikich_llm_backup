@@ -9,11 +9,11 @@ This document provides a detailed breakdown of the `core/utils` directory.
 
 ```mermaid
 graph TD
-    subgraph "core/utils"
+    subgraph subgraph_0 ["core/utils"]
         direction LR
         L["logger.py"]
-    end
-    style "core/utils" fill:#ffe8d1,stroke:#333
+    end;
+    style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role

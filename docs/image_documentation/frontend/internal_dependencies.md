@@ -7,27 +7,27 @@ This diagram illustrates the data and dependency flow within the `frontend/src` 
 
 ```mermaid
 graph TD
-    subgraph "User Interface"
+    subgraph subgraph_0 ["User Interface"]
         direction LR
         C(Components)
-    end
+    end;
 
-    subgraph "Logic & State"
+    subgraph subgraph_1 ["Logic & State"]
         direction LR
         H(Hooks)
         S(Stores)
-    end
+    end;
     
-    subgraph "Data"
+    subgraph subgraph_2 ["Data"]
         direction LR
         A(API Functions)
         T(Types)
-    end
+    end;
 
-    subgraph "External Libraries"
+    subgraph subgraph_3 ["External Libraries"]
         TQ(TanStack Query)
         Z(Zustand)
-    end
+    end;
 
     %% Connections
     C -->|Calls functions from| H
@@ -45,8 +45,8 @@ graph TD
     C -->|Uses for data shapes| T
 
     %% Style definitions
-    style "User Interface" fill:#d1e8ff,stroke:#333,stroke-width:2px
-    style "Logic & State" fill:#d1e8ff,stroke:#333,stroke-width:2px
+    style subgraph_0 fill:#d1e8ff,stroke:#333,stroke-width:2px
+    style subgraph_1 fill:#d1e8ff,stroke:#333,stroke-width:2px
     style Data fill:#d1e8ff,stroke:#333,stroke-width:2px
     
     classDef lib fill:#f5f5f5,stroke:#555,stroke-width:1px,stroke-dasharray: 5 5

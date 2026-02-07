@@ -1,4 +1,4 @@
-[< Back to Documentation Hub](../documentation_guide.md)
+[< Back to Documentation Hub](../../documentation_guide.md)
 ***
 # System Architecture Diagram (C4-Style)
 
@@ -6,68 +6,56 @@ This diagram provides a high-level overview of the system architecture, illustra
 
 ```mermaid
 graph TD
-    subgraph "User"
-        direction LR
-        user_actor("User")
-    end
-
-    subgraph "Frontend Layer"
-        style FrontendLayer fill:#d1e8ff,stroke:#333,stroke-width:2px
-        frontend_spa("React SPA (Vite)\n[frontend]")
-    end
-
-    subgraph "API Layer"
-        style ApiLayer fill:#d1ffd6,stroke:#333,stroke-width:2px
-        api_gateway("FastAPI Application\n[api]")
-    end
-
-    subgraph "Core Logic Layer"
-        style CoreLayer fill:#ffe8d1,stroke:#333,stroke-width:2px
-        core_orchestrator("Orchestrator & Services\n[core]")
-    end
-
-    subgraph "Deployment Environment"
-        style DeploymentEnv fill:#f0f0f0,stroke:#333,stroke-width:2px
-        docker_container("Docker Container")
-    end
-
-    subgraph "Azure Cloud Services"
-        direction TB
-        azure_openai("Azure OpenAI\n(Embeddings & Chat Models)")
-        azure_ai_search("Azure AI Search\n(Vector Store)")
-        azure_blob_storage("Azure Blob Storage\n(File Store)")
-        azure_table_storage("Azure Table Storage\n(Metadata Store)")
-        azure_cosmos_gremlin("Azure Cosmos DB\n(Gremlin API - Graph Data)")
-    end
-
-    %% Connections
-    user_actor -- "Interacts with" --> frontend_spa
-    frontend_spa -- "Makes HTTP API Calls to" --> api_gateway
-    api_gateway -- "Delegates business logic to" --> core_orchestrator
-
-    core_orchestrator -- "Uses for LLM & Embeddings" --> azure_openai
-    core_orchestrator -- "Uses for Semantic Search" --> azure_ai_search
-    core_orchestrator -- "Uses for File Persistence" --> azure_blob_storage
-    core_orchestrator -- "Uses for Metadata CRUD" --> azure_table_storage
-    core_orchestrator -- "Uses for Graph Operations" --> azure_cosmos_gremlin
-
-    api_gateway -- "Is packaged into" --> docker_container
-    core_orchestrator -- "Is packaged into" --> docker_container
-    
-    style user_actor fill:#fff,stroke:#000,stroke-width:2px
-
-    classDef frontend fill:#d1e8ff,stroke:#333,stroke-width:2px;
-    classDef api fill:#d1ffd6,stroke:#333,stroke-width:2px;
-    classDef core fill:#ffe8d1,stroke:#333,stroke-width:2px;
-    classDef deployment fill:#f0f0f0,stroke:#333,stroke-width:2px;
-
-    class frontend_spa frontend;
-    class api_gateway api;
-    class core_orchestrator core;
-    class docker_container deployment;
-
+subgraph User ["User"]
+direction LR
+user_actor("User")
 end
-```
+
+subgraph FrontendLayer ["Frontend Layer"]
+frontend_spa("React SPA (Vite)\n[frontend]")
+end
+
+subgraph ApiLayer ["API Layer"]
+api_gateway("FastAPI Application\n[api]")
+end
+
+subgraph CoreLogicLayer ["Core Logic Layer"]
+core_orchestrator("Orchestrator & Services\n[core]")
+end
+
+subgraph DeploymentEnv ["Deployment Environment"]
+docker_container("Docker Container")
+end
+
+subgraph AzureCloudServices ["Azure Cloud Services"]
+direction TB
+azure_openai("Azure OpenAI\n(Embeddings & Chat Models)")
+azure_ai_search("Azure AI Search\n(Vector Store)")
+azure_blob_storage("Azure Blob Storage\n(File Store)")
+azure_table_storage("Azure Table Storage\n(Metadata Store)")
+azure_cosmos_gremlin("Azure Cosmos DB\n(Gremlin API - Graph Data)")
+end
+
+%% Connections
+user_actor -- "Interacts with" --> frontend_spa
+frontend_spa -- "Makes HTTP API Calls to" --> api_gateway
+api_gateway -- "Delegates business logic to" --> core_orchestrator
+
+core_orchestrator -- "Uses for LLM & Embeddings" --> azure_openai
+core_orchestrator -- "Uses for Semantic Search" --> azure_ai_search
+core_orchestrator -- "Uses for File Persistence" --> azure_blob_storage
+core_orchestrator -- "Uses for Metadata CRUD" --> azure_table_storage
+core_orchestrator -- "Uses for Graph Operations" --> azure_cosmos_gremlin
+
+api_gateway -- "Is packaged into" --> docker_container
+core_orchestrator -- "Is packaged into" --> docker_container
+
+style user_actor fill:#fff,stroke:#000,stroke-width:2px;
+style FrontendLayer fill:#d1e8ff,stroke:#333,stroke-width:2px;
+style ApiLayer fill:#d1ffd6,stroke:#333,stroke-width:2px;
+style CoreLogicLayer fill:#ffe8d1,stroke:#333,stroke-width:2px;
+style DeploymentEnv fill:#f0f0f0,stroke:#333,stroke-width:2px;
+style AzureCloudServices fill:#e0f2f7,stroke:#333,stroke-width:2px;```
 
 ### Description
 

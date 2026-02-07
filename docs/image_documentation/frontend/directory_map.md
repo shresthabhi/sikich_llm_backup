@@ -8,21 +8,16 @@ This document provides a visual map and functional description of the `frontend`
 ```mermaid
 graph TD
     subgraph frontend
-        direction TB
-        
-        %% Top-level files
-        F1("index.html")
-        F2("package.json")
-        F3("vite.config.ts")
-        
-        %% Source Directory
-        SRC("src/")
-        
-        %% Connections from frontend
-        frontend --> F1 & F2 & F3
-        frontend --> SRC
-
-        subgraph src
+    direction TB
+    
+    %% Top-level files
+    F1("index.html")
+    F2("package.json")
+    F3("vite.config.ts")
+    
+    %% Source Directory
+    SRC("src/")
+            subgraph src
             direction TB
             SF1("main.tsx")
             SF2("App.tsx")

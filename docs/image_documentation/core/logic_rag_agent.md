@@ -7,48 +7,47 @@ This diagram details the structure of the `RAGAgent` class, which implements a m
 
 ```mermaid
 classDiagram
-    direction TB
-    
-    class RAGAgent {
-        <<Agent Executor>>
-        -AzureChatOpenAI llm
-        -StateGraph graph
-        +MAX_TOOL_CALLS = 5
-        
-        +__init__(llm, orchestrator) void
-        +invoke(query, history) tuple
-        -stream(query) generator
-        #_build_graph() StateGraph
-        #_agent_node(state) dict
-        #_should_continue(state) str
-        #_extract_response(state) tuple
-    }
+direction TB
 
-    class StateGraph {
-        <<LangGraph>>
-        +add_node()
-        +add_edge()
-        +add_conditional_edges()
-        +compile()
-        +invoke(state)
-        +stream(state)
-    }
+class RAGAgent {
+<<Agent Executor>>
+-AzureChatOpenAI llm
+-StateGraph graph
++MAX_TOOL_CALLS = 5
 
-    class AgentState {
-        <<TypedDict>>
-        +messages: list
-        +tool_calls_count: int
-        +sources: list
-    }
-    
-    class "ALL_TOOLS" as Tools {
-        <<Tool List>>
-    }
++__init__(llm, orchestrator) void
++invoke(query, history) tuple
+-stream(query) generator
+#_build_graph() StateGraph
+#_agent_node(state) dict
+#_should_continue(state) str
+#_extract_response(state) tuple
+}
 
-    RAGAgent ..> AgentState : Uses as state
-    RAGAgent *-- StateGraph : Builds & Owns
-    RAGAgent ..> Tools : Binds to LLM
-```
+class StateGraph {
+<<LangGraph>>
++add_node()
++add_edge()
++add_conditional_edges()
++compile()
++invoke(state)
++stream(state)
+}
+
+class AgentState {
+<<TypedDict>>
++messages: list
++tool_calls_count: int
++sources: list
+}
+
+class ALL_TOOLS as Tools {
+<<Tool List>>
+}
+
+RAGAgent ..> AgentState : Uses as state
+RAGAgent *-- StateGraph : Builds & Owns
+RAGAgent ..> Tools : Binds to LLM```
 
 ### Class Description
 

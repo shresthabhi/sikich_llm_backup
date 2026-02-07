@@ -7,24 +7,24 @@ This flowchart details the logic within the `get_orchestrator` dependency functi
 
 ```mermaid
 graph TD
-    A[Start: get_orchestrator() called] --> B{Is global orchestrator instance None?};
-    B -- No --> Z[Return existing instance];
+A["Start: get_orchestrator() called"] --> B{"Is global orchestrator instance None?"};
+B -- No --> Z["Return existing instance"];
 
-    B -- Yes --> C[Acquire thread lock];
-    C --> D{Is global instance still None? (Double-check)};
-    D -- No --> E[Release lock];
-    E --> Z;
+B -- Yes --> C["Acquire thread lock"];
+C --> D{"Is global instance still None? (Double-check)"};
+D -- No --> E["Release lock"];
+E --> Z;
 
-    D -- Yes --> F[from core.orchestrator import ...];
-    F --> G[Create new EnhancedAzureRAGOrchestrator() instance];
-    G --> H[Assign instance to global variable];
-    H --> I[Release lock];
-    I --> Z;
+D -- Yes --> F["from core.orchestrator import ..."];
+F --> G["Create new EnhancedAzureRAGOrchestrator() instance"];
+G --> H["Assign instance to global variable"];
+H --> I["Release lock"];
+I --> Z;
 
-    Z[End: Return instance];
+Z["End: Return instance"];
 
-    style A fill:#d1ffd6,stroke:#333,stroke-width:2px
-    style Z fill:#d1ffd6,stroke:#333,stroke-width:2px
+style A fill:#d1ffd6,stroke:#333,stroke-width:2px;
+style Z fill:#d1ffd6,stroke:#333,stroke-width:2px;
 ```
 
 ### Function Description

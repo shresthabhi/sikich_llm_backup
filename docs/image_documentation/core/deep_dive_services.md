@@ -9,7 +9,7 @@ This document provides a detailed breakdown of the `core/services` directory.
 
 ```mermaid
 graph TD
-    subgraph "core/services"
+    subgraph subgraph_0 ["core/services"]
         direction LR
         BS["base_service.py"]
         IS["ingest_service.py"]
@@ -17,8 +17,8 @@ graph TD
         FS["file_service.py"]
         RS["reprocessing_service.py"]
         DS["document_service.py"]
-    end
-    style "core/services" fill:#ffe8d1,stroke:#333
+    end;
+    style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role

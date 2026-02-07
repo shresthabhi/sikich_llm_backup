@@ -8,23 +8,18 @@ This document provides a visual map and functional description of the `api` dire
 ```mermaid
 graph TD
     subgraph api
-        direction TB
-        
-        %% Top-level files
-        F1("main.py")
-        F2("dependencies.py")
-        F3("config.py")
-        
-        %% Directories
-        D1("routers/")
-        D2("schemas/")
-        D3("middleware/")
-        
-        %% Connections from api
-        api --> F1 & F2 & F3
-        api --> D1 & D2 & D3
-        
-        subgraph routers
+    direction TB
+    
+    %% Top-level files
+    F1("main.py")
+    F2("dependencies.py")
+    F3("config.py")
+    
+    %% Directories
+    D1("routers/")
+    D2("schemas/")
+    D3("middleware/")
+            subgraph routers
             D1 --> D1F1("documents.py")
             D1 --> D1F2("query.py")
             D1 --> D1F3("health.py")

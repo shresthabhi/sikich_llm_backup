@@ -8,23 +8,18 @@ This document provides a visual map and functional description of the `deploymen
 ```mermaid
 graph TD
     subgraph deployment
-        direction TB
-        
-        %% Top-level files
-        F1("Dockerfile")
-        F2("docker-compose.yml")
-        F3(".dockerignore")
-        F4("README.md")
-        F5("SETUP_GUIDE.md")
-        
-        %% Directories
-        D1("azure/")
-        
-        %% Connections
-        deployment --> F1 & F2 & F3 & F4 & F5
-        deployment --> D1
-        
-        subgraph azure
+    direction TB
+    
+    %% Top-level files
+    F1("Dockerfile")
+    F2("docker-compose.yml")
+    F3(".dockerignore")
+    F4("README.md")
+    F5("SETUP_GUIDE.md")
+    
+    %% Directories
+    D1("azure/")
+            subgraph azure
             D1 --> D1F1("app-service.bicep")
             D1 --> D1F2("deploy.sh")
         end

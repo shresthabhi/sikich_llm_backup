@@ -9,15 +9,15 @@ This document provides a detailed breakdown of the `core/repositories` directory
 
 ```mermaid
 graph TD
-    subgraph "core/repositories"
+    subgraph subgraph_0 ["core/repositories"]
         direction LR
         BR["base_repository.py"]
         BlR["blob_repository.py"]
         GR["graph_repository.py"]
         MR["metadata_repository.py"]
         MM["metadata_manager.py (Legacy)"]
-    end
-    style "core/repositories" fill:#ffe8d1,stroke:#333
+    end;
+    style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role

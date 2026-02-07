@@ -1,4 +1,4 @@
-[< Back to Documentation Hub](../documentation_guide.md)
+[< Back to Documentation Hub](../../documentation_guide.md)
 ***
 
 # Sequence Diagram: File Upload and Storage Process

@@ -7,36 +7,36 @@ This diagram illustrates the structure of the `useDocuments.ts` hook file. It sh
 
 ```mermaid
 graph TD
-    subgraph "React Components"
+    subgraph subgraph_0 ["React Components"]
         C(FileTable, UploadDropzone, etc.)
-    end
+    end;
 
-    subgraph "useDocuments.ts"
+    subgraph subgraph_1 ["useDocuments.ts"]
         direction TB
-        subgraph "Read (useQuery)"
+        subgraph subgraph_2 ["Read (useQuery)"]
             Q[useSearchDocuments]
-        end
-        subgraph "Write (useMutation)"
+        end;
+        subgraph subgraph_3 ["Write (useMutation)"]
             M1[useUploadDocuments]
             M2[useDeleteDocument]
             M3[useUpdateTags]
             M4[...]
-        end
-    end
+        end;
+    end;
     
-    subgraph "TanStack Query"
+    subgraph subgraph_4 ["TanStack Query"]
         direction TB
         Core[QueryClient]
         Inv(invalidateQueries)
-    end
+    end;
 
-    subgraph "api/documents.ts"
+    subgraph subgraph_5 ["api/documents.ts"]
         direction TB
         ApiSearch(searchDocuments)
         ApiUpload(uploadDocuments)
         ApiDelete(deleteDocument)
         ApiUpdate(updateTags)
-    end
+    end;
     
     C -->|Calls| Q
     C -->|Calls| M1
@@ -57,10 +57,10 @@ graph TD
 
     Inv -- "Invalidates 'documents' key in" --> Core
     
-    style "React Components" fill:#d1e8ff,stroke:#333
-    style "useDocuments.ts" fill:#d1e8ff,stroke:#333
-    style "api/documents.ts" fill:#d1e8ff,stroke:#333
-    style "TanStack Query" fill:#f5f5f5,stroke:#555,stroke-dasharray: 5 5
+    style subgraph_0 fill:#d1e8ff,stroke:#333
+    style subgraph_1 fill:#d1e8ff,stroke:#333
+    style subgraph_5 fill:#d1e8ff,stroke:#333
+    style subgraph_4 fill:#f5f5f5,stroke:#555,stroke-dasharray: 5 5
 
 ```
 

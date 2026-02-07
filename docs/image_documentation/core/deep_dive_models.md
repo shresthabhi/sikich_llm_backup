@@ -9,11 +9,11 @@ This document provides a detailed breakdown of the `core/models` directory.
 
 ```mermaid
 graph TD
-    subgraph "core/models"
+    subgraph subgraph_0 ["core/models"]
         direction LR
         M["metadata.py"]
-    end
-    style "core/models" fill:#ffe8d1,stroke:#333
+    end;
+    style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role

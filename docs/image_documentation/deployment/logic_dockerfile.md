@@ -7,29 +7,28 @@ This flowchart visualizes the multi-stage build process defined in the `Dockerfi
 
 ```mermaid
 graph TD
-    subgraph "Stage 1: frontend-builder"
-        A[Start: FROM node:18-alpine] --> B[WORKDIR /app/frontend];
-        B --> C[COPY package*.json ./];
-        C --> D[RUN npm install];
-        D --> E[COPY frontend/ ./];
-        E --> F[RUN npm run build];
-        F --> G[Result: /app/frontend/dist];
-    end
+subgraph Stage1FrontendBuilder ["Stage 1: frontend-builder"]
+A["Start: FROM node:18-alpine"] --> B["WORKDIR /app/frontend"];
+B --> C["COPY package*.json ./"];
+C --> D["RUN npm install"];
+D --> E["COPY frontend/ ./"];
+E --> F["RUN npm run build"];
+F --> G["Result: /app/frontend/dist"];
+end;
 
-    subgraph "Stage 2: backend (Final Image)"
-        H[Start: FROM python:3.12-slim] --> I[Install system dependencies (tesseract, poppler)];
-        I --> J[WORKDIR /app];
-        J --> K[COPY requirements.txt .];
-        K --> L[RUN pip install -r requirements.txt];
-        L --> M[COPY api/, core/, templates/, assets/];
-        M --> N[COPY --from=frontend-builder /app/frontend/dist ./static];
-        N --> O[EXPOSE 8000];
-        O --> P[CMD uvicorn ...];
-    end
+subgraph Stage2Backend ["Stage 2: backend (Final Image)"]
+H["Start: FROM python:3.12-slim"] --> I["Install system dependencies (tesseract, poppler)"];
+I --> J["WORKDIR /app"];
+J --> K["COPY requirements.txt ."];
+K --> L["RUN pip install -r requirements.txt"];
+L --> M["COPY api/, core/, templates/, assets/"];
+M --> N["COPY --from=frontend-builder /app/frontend/dist ./static"];
+N --> O["EXPOSE 8000"];
+O --> P["CMD uvicorn ..."];
+end;
 
-    style "Stage 1: frontend-builder" fill:#f0f0f0,stroke:#333
-    style "Stage 2: backend (Final Image)" fill:#d1ffd6,stroke:#333
-```
+style Stage1FrontendBuilder fill:#f0f0f0,stroke:#333;
+style Stage2Backend fill:#d1ffd6,stroke:#333;```
 
 ### Logic Description
 

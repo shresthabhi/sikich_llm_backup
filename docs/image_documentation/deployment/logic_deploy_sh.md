@@ -7,28 +7,27 @@ This flowchart visualizes the procedural logic of the `deploy.sh` script, which 
 
 ```mermaid
 graph TD
-    A[Start deploy.sh] --> B{Parse Command-Line Arguments <br> (-r, -e, -l, ...)}
-    B --> C{Check Prerequisites <br> (az, docker, .env)}
-    C -- Fail --> C_F[Exit with Error]
-    C -- Pass --> D[Load .env file];
-    D --> E{Create Resource Group <br> (if not exists)}
-    E --> F{Setup ACR <br> (if name provided)}
-    F --> G{Skip Docker Build?}
-    G -- No --> H[Build Docker image from Dockerfile]
-    H --> I{ACR Name Provided?}
-    I -- Yes --> J[Push image to ACR]
-    J --> K[Deploy Bicep Template <br> (az deployment group create)]
-    G -- Yes --> K
-    I -- No --> K
-    K --> L{ACR Name Provided?}
-    L -- Yes --> M[Configure ACR Auth for App Service]
-    M --> N[Print Deployment Summary]
-    L -- No --> N
-    N --> Z[End: Success]
+A["Start deploy.sh"] --> B{"Parse Command-Line Arguments <br> (-r, -e, -l, ...)"};
+B --> C{"Check Prerequisites <br> (az, docker, .env)"};
+C -- Fail --> C_F["Exit with Error"];
+C -- Pass --> D["Load .env file"];
+D --> E{"Create Resource Group <br> (if not exists)"};
+E --> F{"Setup ACR <br> (if name provided)"};
+F --> G{"Skip Docker Build?"};
+G -- No --> H["Build Docker image from Dockerfile"];
+H --> I{"ACR Name Provided?"};
+I -- Yes --> J["Push image to ACR"];
+J --> K["Deploy Bicep Template <br> (az deployment group create)"];
+G -- Yes --> K;
+I -- No --> K;
+K --> L{"ACR Name Provided?"};
+L -- Yes --> M["Configure ACR Auth for App Service"];
+M --> N["Print Deployment Summary"];
+L -- No --> N;
+N --> Z["End: Success"];
 
-    style A fill:#f0f0f0,stroke:#333
-    style Z fill:#f0f0f0,stroke:#333
-```
+style A fill:#f0f0f0,stroke:#333;
+style Z fill:#f0f0f0,stroke:#333;```
 
 ### Logic Description
 

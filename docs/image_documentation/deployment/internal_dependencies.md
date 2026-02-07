@@ -7,31 +7,31 @@ This diagram illustrates the workflow and dependencies within the `deployment` d
 
 ```mermaid
 graph TD
-    subgraph "CI/CD (External)"
+    subgraph subgraph_0 ["CI/CD (External)"]
         GHA(".github/workflows/deploy.yml")
-    end
+    end;
     
-    subgraph "Local Development"
+    subgraph subgraph_1 ["Local Development"]
         DC("docker-compose.yml")
-    end
+    end;
 
-    subgraph "Deployment Scripts"
+    subgraph subgraph_2 ["Deployment Scripts"]
         DS("azure/deploy.sh")
-    end
+    end;
     
-    subgraph "Infrastructure as Code"
+    subgraph subgraph_3 ["Infrastructure as Code"]
         Bicep("azure/app-service.bicep")
-    end
+    end;
     
-    subgraph "Containerization"
+    subgraph subgraph_4 ["Containerization"]
         DF("Dockerfile")
         DI(".dockerignore")
-    end
+    end;
     
-    subgraph "Source Code (External)"
+    subgraph subgraph_5 ["Source Code (External)"]
         Code("api/, core/, frontend/")
         Reqs("requirements.txt")
-    end
+    end;
     
     %% CI/CD Flow
     GHA -->|executes| DS
@@ -49,12 +49,12 @@ graph TD
     DF -->|installs packages from| Reqs
     
     %% Style definitions
-    style "CI/CD (External)" fill:#f0f0f0,stroke:#333
-    style "Local Development" fill:#f0f0f0,stroke:#333
-    style "Deployment Scripts" fill:#f0f0f0,stroke:#333
-    style "Infrastructure as Code" fill:#f0f0f0,stroke:#333
-    style "Containerization" fill:#f0f0f0,stroke:#333
-    style "Source Code (External)" fill:#f0f0f0,stroke:#333
+    style subgraph_0 fill:#f0f0f0,stroke:#333
+    style subgraph_1 fill:#f0f0f0,stroke:#333
+    style subgraph_2 fill:#f0f0f0,stroke:#333
+    style subgraph_3 fill:#f0f0f0,stroke:#333
+    style subgraph_4 fill:#f0f0f0,stroke:#333
+    style subgraph_5 fill:#f0f0f0,stroke:#333
 
 ```
 

@@ -7,38 +7,39 @@ This flowchart details the logic within the `mutationFn` of the `useAsk` hook, f
 
 ```mermaid
 graph TD
-    subgraph "useAsk Mutation"
-        A[Start: mutationFn(question)] --> B[Get current state from useChatStore <br> (agentMode, messages)];
-        B --> C[Create QueryRequest object <br> (question, chat_history)];
-        C --> D[Call startStreamingMessage() action on store <br> Returns new message ID];
-        D --> E{try...catch block};
-        
-        subgraph "try"
-            F[Call api.streamQuery() with: <br> - QueryRequest <br> - agentMode <br> - onToken callback <br> - onSources callback <br> - onError callback];
-        end
+subgraph useAskMutation ["useAsk Mutation"]
+    A["Start: mutationFn(question)"] --> B["Get current state from useChatStore <br> (agentMode, messages)"];
+    B --> C["Create QueryRequest object <br> (question, chat_history)"];
+    C --> D["Call startStreamingMessage() action on store <br> Returns new message ID"];
+    D --> E{try...catch block};
 
-        subgraph "catch"
-            G[Handle full-stream failure];
-            G --> H[Call appendToken() action with error message];
-        end
-        
-        E -- Success --> F;
-        E -- Failure --> G;
-        
-        F -- "token received" --> CB1(onToken callback);
-        CB1 --> CB1_A[Call appendToken() action on store];
-        
-        F -- "sources received" --> CB2(onSources callback);
-        CB2 --> CB2_A[Call finalizeStream() action on store];
-        
-        F -- "stream error received" --> CB3(onError callback);
-        CB3 --> CB3_A[Call appendToken() action with error];
+    subgraph tryBlock ["try"]
+    F["Call api.streamQuery() with: <br> - QueryRequest <br> - agentMode <br> - onToken callback <br> - onSources callback <br> - onError callback"];
+    end;
 
-        CB1_A & CB2_A & CB3_A & H --> Z[End];
-    end
+    subgraph catchBlock ["catch"]
+    G["Handle full-stream failure"];
+    G --> H["Call appendToken() action with error message"];
+    end;
 
-    style "useAsk Mutation" fill:#d1e8ff,stroke:#333
-```
+    E -- Success --> tryBlock;
+    E -- Failure --> catchBlock;
+
+    F -- "token received" --> CB1("onToken callback");
+    CB1 --> CB1_A["Call appendToken() action on store"];
+
+    F -- "sources received" --> CB2("onSources callback");
+    CB2 --> CB2_A["Call finalizeStream() action on store"];
+
+    F -- "stream error received" --> CB3("onError callback");
+    CB3 --> CB3_A["Call appendToken() action with error"];
+
+    CB1_A & CB2_A & CB3_A & H --> Z[End];
+end;
+
+style useAskMutation fill:#d1e8ff,stroke:#333;
+style tryBlock fill:#e8ffe8,stroke:#333;
+style catchBlock fill:#ffe8e8,stroke:#333;```
 
 ### Function Description
 

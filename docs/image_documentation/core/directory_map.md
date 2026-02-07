@@ -8,79 +8,74 @@ This document provides a visual map and functional description of the `core` dir
 ```mermaid
 graph TD
     subgraph core
-        direction TB
-        
-        %% Top-level files
-        F1("orchestrator.py")
-        
-        %% Directories
-        D1("agent/")
-        D2("config/")
-        D3("document_generation/")
-        D4("llm/")
-        D5("models/")
-        D6("processing/")
-        D7("repositories/")
-        D8("services/")
-        D9("utils/")
-        
-        %% Connections from core
-        core --> F1
-        core --> D1 & D2 & D3 & D4 & D5 & D6 & D7 & D8 & D9
-        
-        subgraph agent
-            D1 --> D1F1("agent_executor.py")
-            D1 --> D1F2("prompts.py")
-            D1 --> D1F3("tools.py")
-        end
-        
-        subgraph config
-            D2 --> D2F1("settings.py")
-        end
-        
-        subgraph document_generation
-            D3 --> D3F1("document_generator.py")
-            D3 --> D3F2("template_manager.py")
-            D3 --> D3F3("variable_collector.py")
-        end
-        
-        subgraph llm
-            D4 --> D4F1("provider.py")
-        end
-
-        subgraph models
-            D5 --> D5F1("metadata.py")
-        end
-        
-        subgraph processing
-            D6 --> D6F1("deduplication.py")
-            D6 --> D6F2("file_processor.py")
-        end
-        
-        subgraph repositories
-            D7 --> D7F1("base_repository.py")
-            D7 --> D7F2("blob_repository.py")
-            D7 --> D7F3("graph_repository.py")
-            D7 --> D7F4("metadata_manager.py")
-            D7 --> D7F5("metadata_repository.py")
-        end
-        
-        subgraph services
-            D8 --> D8F1("base_service.py")
-            D8 --> D8F2("document_service.py")
-            D8 --> D8F3("file_service.py")
-            D8 --> D8F4("ingest_service.py")
-            D8 --> D8F5("query_service.py")
-            D8 --> D8F6("reprocessing_service.py")
-        end
-        
-        subgraph utils
-            D9 --> D9F1("logger.py")
-        end
+    direction TB
+    
+    %% Top-level files
+    F1("orchestrator.py")
+    
+    %% Directories
+    D1("agent/")
+    D2("config/")
+    D3("document_generation/")
+    D4("llm/")
+    D5("models/")
+    D6("processing/")
+    D7("repositories/")
+    D8("services/")
+    D9("utils/")
+    
+    subgraph agent
+    D1 --> D1F1("agent_executor.py")
+    D1 --> D1F2("prompts.py")
+    D1 --> D1F3("tools.py")
     end
-
-    style core fill:#ffe8d1,stroke:#333,stroke-width:2px
-```
+    
+    subgraph config
+    D2 --> D2F1("settings.py")
+    end
+    
+    subgraph document_generation
+    D3 --> D3F1("document_generator.py")
+    D3 --> D3F2("template_manager.py")
+    D3 --> D3F3("variable_collector.py")
+    end
+    
+    subgraph llm
+    D4 --> D4F1("provider.py")
+    end
+    
+    subgraph models
+    D5 --> D5F1("metadata.py")
+    end
+    
+    subgraph processing
+    D6 --> D6F1("deduplication.py")
+    D6 --> D6F2("file_processor.py")
+    end
+    
+    subgraph repositories
+    D7 --> D7F1("base_repository.py")
+    D7 --> D7F2("blob_repository.py")
+    D7 --> D7F3("graph_repository.py")
+    D7 --> D7F4("metadata_manager.py")
+    D7 --> D7F5("metadata_repository.py")
+    end
+    
+    subgraph services
+    D8 --> D8F1("base_service.py")
+    D8 --> D8F2("document_service.py")
+    D8 --> D8F3("file_service.py")
+    D8 --> D8F4("ingest_service.py")
+    D8 --> D8F5("query_service.py")
+    D8 --> D8F6("reprocessing_service.py")
+    end
+    
+    subgraph utils
+    D9 --> D9F1("logger.py")
+    end
+    end
+    
+    style core fill:#ffe8d1,stroke:#333,stroke-width:2px```
 
 ### Functional Descriptions
 

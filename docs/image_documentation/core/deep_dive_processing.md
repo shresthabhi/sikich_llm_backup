@@ -9,12 +9,12 @@ This document provides a detailed breakdown of the `core/processing` directory.
 
 ```mermaid
 graph TD
-    subgraph "core/processing"
+    subgraph subgraph_0 ["core/processing"]
         direction LR
         D["deduplication.py"]
         FP["file_processor.py"]
-    end
-    style "core/processing" fill:#ffe8d1,stroke:#333
+    end;
+    style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role

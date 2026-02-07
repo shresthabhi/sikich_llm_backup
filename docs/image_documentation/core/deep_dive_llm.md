@@ -9,11 +9,11 @@ This document provides a detailed breakdown of the `core/llm` directory.
 
 ```mermaid
 graph TD
-    subgraph "core/llm"
+    subgraph subgraph_0 ["core/llm"]
         direction LR
         P["provider.py"]
-    end
-    style "core/llm" fill:#ffe8d1,stroke:#333
+    end;
+    style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role

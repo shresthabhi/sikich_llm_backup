@@ -1,4 +1,4 @@
-[< Back to Documentation Hub](../documentation_guide.md)
+[< Back to Documentation Hub](../../documentation_guide.md)
 ***
 
 # Analysis: Document Triggers and Event Handling

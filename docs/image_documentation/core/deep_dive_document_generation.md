@@ -9,13 +9,13 @@ This document provides a detailed breakdown of the `core/document_generation` di
 
 ```mermaid
 graph TD
-    subgraph "core/document_generation"
+    subgraph subgraph_0 ["core/document_generation"]
         direction LR
         TM["template_manager.py"]
         DG["document_generator.py"]
         VC["variable_collector.py"]
-    end
-    style "core/document_generation" fill:#ffe8d1,stroke:#333
+    end;
+    style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role
