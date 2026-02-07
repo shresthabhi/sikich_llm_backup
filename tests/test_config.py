@@ -1,7 +1,6 @@
 """Tests for core/config/settings.py"""
 
 import pytest
-import os
 from unittest.mock import patch
 
 
@@ -13,7 +12,8 @@ def test_settings_initialization_with_all_env_vars(mock_env_vars):
 
     assert settings.azure_openai_endpoint == "https://test.openai.azure.com/"
     assert settings.azure_openai_api_key == "test-api-key-12345"
-    assert settings.azure_openai_chat_deployment == "gpt-4"
+    assert settings.azure_openai_chat_deployment_smart == "gpt-4-turbo"
+    assert settings.azure_openai_chat_deployment_fast == "gpt-35-turbo"
     assert settings.azure_openai_embedding_deployment == "text-embedding-3-large"
     assert settings.azure_search_endpoint == "https://test.search.windows.net"
     assert settings.azure_search_key == "test-search-key-12345"
@@ -41,10 +41,9 @@ def test_settings_default_values(mock_env_vars):
 def test_settings_validation_missing_required_vars(monkeypatch):
     """Test Settings raises ValueError when required env vars are missing"""
     from core.config.settings import Settings
-
-    # Set only some env vars, missing AZURE_OPENAI_ENDPOINT
-    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-4")
+    
+    # Unset a truly required variable
+    monkeypatch.delenv("AZURE_OPENAI_ENDPOINT", raising=False)
 
     with pytest.raises(ValueError) as exc_info:
         Settings()
