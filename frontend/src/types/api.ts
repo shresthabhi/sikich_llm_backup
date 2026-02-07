@@ -15,11 +15,13 @@ export interface DocumentMeta {
   file_size: number | null;
   tags: string[];
   status: string | null;
-  created_at: string | null;
+  upload_timestamp: string | null;
   short_summary: string | null;
   long_summary: string | null;
   extracted_entities: Record<string, unknown> | null;
   custom_fields: Record<string, unknown> | null;
+  client_name: string | null;
+  processing_versions: Record<string, string> | null;
 }
 
 export interface UploadResult {
@@ -90,6 +92,21 @@ export interface GenerateDocumentResult {
   generation_date: string;
   template_id: string;
   variables_used: Record<string, unknown>;
+}
+
+/* ── Reprocessing ────────────────────────────────────── */
+
+export interface ReprocessRequest {
+  process_name: string;
+  target_version: string;
+  file_hashes?: string[] | null;
+}
+
+export interface ReprocessResult {
+  job_id: string;
+  status: string;
+  succeeded: string[];
+  failed: Array<{ file_hash: string; reason: string }>;
 }
 
 /* ── Query ────────────────────────────────────────────── */
