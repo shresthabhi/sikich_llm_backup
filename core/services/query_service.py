@@ -2,10 +2,10 @@
 
 from typing import List, Dict, Tuple, Optional
 from langchain_community.vectorstores import AzureSearch
-from langchain_openai import AzureChatOpenAI
 from langchain_classic.prompts import PromptTemplate
 
 from .base_service import BaseService
+from ..llm import LLMProvider
 from ..repositories import MetadataRepository, BlobRepository
 
 
@@ -23,25 +23,21 @@ class QueryService(BaseService):
     def __init__(
         self,
         vector_store: AzureSearch,
-        llm: AzureChatOpenAI,
+        llm_provider: LLMProvider,
         metadata_repo: MetadataRepository,
         blob_repo: BlobRepository
     ):
         """
         Initialize query service with dependencies.
-
-        Args:
-            vector_store: Azure AI Search vector store
-            llm: Azure OpenAI chat model
-            metadata_repo: Repository for file metadata operations
-            blob_repo: Repository for blob storage operations
         """
         super().__init__("query_service")
-
         self.vector_store = vector_store
-        self.llm = llm
+        self.llm_provider = llm_provider
         self.metadata_repo = metadata_repo
         self.blob_repo = blob_repo
+        self._orchestrator = None
+        self._agent = None
+        self.logger.info("QueryService initialized")
 
     def ask(self, query: str) -> Tuple[str, List[Dict]]:
         """
@@ -80,8 +76,11 @@ Answer:"""
 
             prompt = PromptTemplate.from_template(template)
             formatted_prompt = prompt.format(context=context, question=query)
+            
+            # Use the 'smart' model for high-quality answers
+            llm = self.llm_provider.get_llm("smart")
             self.logger.debug("Invoking LLM for response generation")
-            response = self.llm.invoke(formatted_prompt)
+            response = llm.invoke(formatted_prompt)
             self.logger.info(f"Generated response with {len(response.content)} characters")
 
             # Extract sources for display with view URLs
@@ -90,7 +89,6 @@ Answer:"""
             self._log_operation_end("ask", success=True, sources_count=len(sources))
 
             return response.content, sources
-
         except Exception as e:
             raise self._handle_error("ask", e, query=query[:100])
 
@@ -121,10 +119,12 @@ Answer:"""
             # Import here to avoid circular dependency
             from ..agent.agent_executor import RAGAgent
 
-            # Lazy initialization of the agent
-            if not hasattr(self, '_agent') or self._agent is None:
+            
+            if self._agent is None:
                 self.logger.info("Initializing RAG Agent...")
-                self._agent = RAGAgent(self.llm, self._get_orchestrator())
+                # The agent should use the powerful "smart" model
+                smart_llm = self.llm_provider.get_llm("smart")
+                self._agent = RAGAgent(smart_llm, self._get_orchestrator())
 
             # Execute the agent with conversation history for context
             answer, sources = self._agent.invoke(query, chat_history=chat_history)
@@ -140,6 +140,7 @@ Answer:"""
             self.logger.warning(f"Agent query failed: {str(e)}. Falling back to simple ask()")
             return self.ask(query)
 
+    # ... (get_document_view_url, _build_sources, _get_orchestrator, set_orchestrator remain the same)
     def get_document_view_url(self, file_hash: str, page: int = None, expiry_hours: int = 1) -> Optional[str]:
         """
         Get a viewable URL for a document, with optional page navigation for PDFs.
@@ -230,3 +231,70 @@ Answer:"""
     def set_orchestrator(self, orchestrator):
         """Set orchestrator reference for agent initialization"""
         self.orchestrator = orchestrator
+
+    def ask_stream(self, query: str):
+        """Stream tokens for a simple RAG query.
+
+        Yields:
+            Tuples of (token, sources) -- one is always None per yield.
+            Final yield has sources.
+        """
+        self._log_operation_start("ask_stream", query=query[:100])
+
+        try:
+            docs = self.vector_store.similarity_search(query, k=3)
+            context = "\n\n".join([doc.page_content for doc in docs])
+
+            template = """You are a professional assistant helping with document analysis.
+Use the following context to answer the question. If you don't know the answer based on the context, say so clearly.
+
+Context:
+{context}
+
+Question: {question}
+
+Answer:"""
+
+            prompt = PromptTemplate.from_template(template)
+            formatted_prompt = prompt.format(context=context, question=query)
+
+            llm = self.llm_provider.get_llm("smart")
+
+            for chunk in llm.stream(formatted_prompt):
+                token = chunk.content if hasattr(chunk, 'content') else str(chunk)
+                if token:
+                    yield (token, None)
+
+            sources = self._build_sources(docs)
+            yield (None, sources)
+
+        except Exception as e:
+            self.logger.error(f"Streaming ask failed: {e}", exc_info=True)
+            yield (f"Error: {str(e)}", None)
+
+    def ask_agent_stream(self, query: str, chat_history=None):
+        """Stream an agent RAG query.
+
+        Runs the full agent (tool calls etc.), then streams the final answer
+        token-by-token followed by sources.
+
+        Yields:
+            Tuples of (token, sources) -- one is always None per yield.
+        """
+        self._log_operation_start("ask_agent_stream", query=query[:100])
+
+        try:
+            # Run agent normally to get answer + sources
+            answer, sources = self.ask_agent(query, chat_history=chat_history)
+
+            # Stream the answer in word-sized chunks for a responsive feel
+            words = answer.split(" ")
+            for i, word in enumerate(words):
+                token = word if i == 0 else " " + word
+                yield (token, None)
+
+            yield (None, sources)
+
+        except Exception as e:
+            self.logger.error(f"Streaming agent ask failed: {e}", exc_info=True)
+            yield (f"Error: {str(e)}", None)
