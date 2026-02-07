@@ -224,9 +224,12 @@ class IngestService(BaseService):
             self._generate_and_save_summary(file_hash, "v1_gpt35_fast", file_metadata)
             self._extract_and_save_entities(file_hash, "v1_gpt35_fast", file_metadata)
 
-            # 7b. Graph population (if configured)
+            # 7b. Graph population (if configured, best-effort)
             if self.graph_repo:
-                self._populate_graph(file_hash, "v1_initial", file_metadata)
+                try:
+                    self._populate_graph(file_hash, "v1_initial", file_metadata)
+                except Exception as e:
+                    self.logger.warning(f"Graph population failed for {file_hash}, continuing: {e}")
 
             # 8. Save final metadata
             self.metadata_repo.save(file_metadata.to_dict())
@@ -362,51 +365,57 @@ class IngestService(BaseService):
             self.logger.error(f"Failed to extract entities for {file_hash}: {e}", exc_info=True)
 
     def _populate_graph(self, file_hash: str, version: str, metadata_obj: FileMetadata):
-        """Create graph vertices and edges from extracted entities."""
+        """Create graph vertices and edges from extracted entities.
+
+        Raises on failure so callers can decide how to handle it.
+        During normal ingest the caller wraps this in try/except to
+        keep graph population best-effort.
+        """
         if not self.graph_repo:
             return
 
         self.logger.debug(f"Starting graph population for {file_hash}")
-        try:
-            entities = metadata_obj.extracted_entities or {}
+        entities = metadata_obj.extracted_entities or {}
 
-            # Document vertex
-            self.graph_repo.upsert_node("Document", file_hash, {
-                "filename": metadata_obj.original_filename,
-                "file_type": metadata_obj.file_type,
-                "short_summary": (metadata_obj.short_summary or "")[:500],
-            })
+        # Document vertex (pk = "Document")
+        self.graph_repo.upsert_node("Document", file_hash, {
+            "filename": metadata_obj.original_filename,
+            "file_type": metadata_obj.file_type,
+            "short_summary": (metadata_obj.short_summary or "")[:500],
+        })
 
-            # Client vertex + edge
-            client_name = entities.get("client_name")
+        # Client vertex + edge
+        client_name = entities.get("client_name")
+        if client_name:
+            client_id = f"client_{client_name.lower().replace(' ', '_')}"
+            self.graph_repo.upsert_node("Client", client_id, {"name": client_name})
+            self.graph_repo.upsert_edge(client_id, file_hash, "HAS_DOCUMENT",
+                                        from_pk="Client", to_pk="Document")
+
+        # Project vertex + edges
+        project_name = entities.get("project_name")
+        if project_name:
+            project_id = f"project_{project_name.lower().replace(' ', '_')}"
+            self.graph_repo.upsert_node("Project", project_id, {"name": project_name})
+            self.graph_repo.upsert_edge(file_hash, project_id, "DESCRIBES_PROJECT",
+                                        from_pk="Document", to_pk="Project")
             if client_name:
                 client_id = f"client_{client_name.lower().replace(' ', '_')}"
-                self.graph_repo.upsert_node("Client", client_id, {"name": client_name})
-                self.graph_repo.upsert_edge(client_id, file_hash, "HAS_DOCUMENT")
+                self.graph_repo.upsert_edge(client_id, project_id, "HAS_PROJECT",
+                                            from_pk="Client", to_pk="Project")
 
-            # Project vertex + edges
-            project_name = entities.get("project_name")
-            if project_name:
-                project_id = f"project_{project_name.lower().replace(' ', '_')}"
-                self.graph_repo.upsert_node("Project", project_id, {"name": project_name})
-                self.graph_repo.upsert_edge(file_hash, project_id, "DESCRIBES_PROJECT")
-                if client_name:
-                    client_id = f"client_{client_name.lower().replace(' ', '_')}"
-                    self.graph_repo.upsert_edge(client_id, project_id, "HAS_PROJECT")
+        # Technology vertices + edges
+        technologies = entities.get("technologies") or []
+        if isinstance(technologies, str):
+            technologies = [t.strip() for t in technologies.split(",") if t.strip()]
+        for tech in technologies:
+            tech_id = f"tech_{tech.lower().replace(' ', '_')}"
+            self.graph_repo.upsert_node("Technology", tech_id, {"name": tech})
+            self.graph_repo.upsert_edge(file_hash, tech_id, "USES_TECHNOLOGY",
+                                        from_pk="Document", to_pk="Technology")
 
-            # Technology vertices + edges
-            technologies = entities.get("technologies") or []
-            if isinstance(technologies, str):
-                technologies = [t.strip() for t in technologies.split(",") if t.strip()]
-            for tech in technologies:
-                tech_id = f"tech_{tech.lower().replace(' ', '_')}"
-                self.graph_repo.upsert_node("Technology", tech_id, {"name": tech})
-                self.graph_repo.upsert_edge(file_hash, tech_id, "USES_TECHNOLOGY")
-
-            metadata_obj.processing_versions["graph_population"] = version
-            self.logger.info(f"Successfully populated graph for {file_hash}")
-        except Exception as e:
-            self.logger.error(f"Failed to populate graph for {file_hash}: {e}", exc_info=True)
+        metadata_obj.processing_versions["graph_population"] = version
+        self.logger.info(f"Successfully populated graph for {file_hash}")
 
     def process_single_duplicate(
         self,
