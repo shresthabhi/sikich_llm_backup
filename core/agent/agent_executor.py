@@ -1,6 +1,6 @@
 """LangGraph-based RAG Agent with multi-step reasoning"""
 
-from typing import TypedDict, Annotated, List, Dict, Any, Optional, Sequence
+from typing import TypedDict, Annotated, List, Dict, Any, Sequence
 import operator
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, ToolMessage, SystemMessage
 from langchain_openai import AzureChatOpenAI
