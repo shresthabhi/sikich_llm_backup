@@ -3,16 +3,19 @@ import { create } from "zustand";
 interface FileState {
   selectedHashes: Set<string>;
   uploadProgress: "idle" | "uploading" | "done" | "error";
+  devMode: boolean;
 
   toggleHash: (hash: string) => void;
   selectAll: (hashes: string[]) => void;
   clearSelection: () => void;
   setUploadProgress: (v: FileState["uploadProgress"]) => void;
+  toggleDevMode: () => void;
 }
 
 export const useFileStore = create<FileState>((set) => ({
   selectedHashes: new Set(),
   uploadProgress: "idle",
+  devMode: false,
 
   toggleHash: (hash) =>
     set((s) => {
@@ -27,4 +30,6 @@ export const useFileStore = create<FileState>((set) => ({
   clearSelection: () => set({ selectedHashes: new Set() }),
 
   setUploadProgress: (uploadProgress) => set({ uploadProgress }),
+
+  toggleDevMode: () => set((s) => ({ devMode: !s.devMode })),
 }));
