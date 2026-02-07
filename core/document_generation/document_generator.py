@@ -1,8 +1,6 @@
 """Core document generation logic using docxtpl"""
 
-import os
 import uuid
-import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional
