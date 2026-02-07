@@ -2,14 +2,13 @@
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 
 from api.dependencies import UploadFileAdapter, get_orchestrator
 from api.schemas.documents import (
     BulkDeleteRequest,
     BulkTagRequest,
     CustomFieldsUpdate,
-    DocumentMeta,
     GenerateDocumentRequest,
     TagsUpdate,
     UploadResult,
