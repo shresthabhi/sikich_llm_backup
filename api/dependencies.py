@@ -7,9 +7,7 @@ injection system.
 
 from __future__ import annotations
 
-import io
 import threading
-from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from dotenv import load_dotenv
