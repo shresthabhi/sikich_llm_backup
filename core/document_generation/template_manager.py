@@ -3,7 +3,7 @@
 import json
 from typing import Dict, List, Optional
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from core.utils.logger import setup_logger
 
 
