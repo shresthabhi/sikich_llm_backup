@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import {
   searchDocuments,
   uploadDocuments,
@@ -6,6 +6,7 @@ import {
   updateTags,
   bulkDelete,
   bulkTag,
+  submitReprocess,
 } from "@/api/documents";
 import type {
   SearchParams,
@@ -13,6 +14,8 @@ import type {
   UploadResult,
   DocumentMeta,
   BulkOperationResult,
+  ReprocessRequest,
+  ReprocessResult,
 } from "@/types/api";
 
 const DOCS_KEY = "documents";
@@ -21,6 +24,7 @@ export function useSearchDocuments(params: SearchParams) {
   return useQuery<PaginatedDocuments>({
     queryKey: [DOCS_KEY, "search", params],
     queryFn: () => searchDocuments(params),
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -73,6 +77,16 @@ export function useBulkTag() {
   return useMutation<BulkOperationResult, Error, { hashes: string[]; tags: string[] }>({
     mutationFn: ({ hashes, tags }) =>
       bulkTag({ file_hashes: hashes, tags }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: [DOCS_KEY] });
+    },
+  });
+}
+
+export function useReprocess() {
+  const qc = useQueryClient();
+  return useMutation<ReprocessResult, Error, ReprocessRequest>({
+    mutationFn: (body) => submitReprocess(body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: [DOCS_KEY] });
     },
