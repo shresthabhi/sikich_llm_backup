@@ -22,7 +22,7 @@ interface ChatState {
 let nextId = 0;
 const makeId = () => `msg-${++nextId}-${Date.now()}`;
 
-export const useChatStore = create<ChatState>((set, get) => ({
+export const useChatStore = create<ChatState>((set, _get) => ({
   messages: [],
   agentMode: true,
   isLoading: false,
