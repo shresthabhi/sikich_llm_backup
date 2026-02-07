@@ -44,6 +44,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY api/ ./api/
 COPY core/ ./core/
 COPY templates/ ./templates/
+COPY assets/ ./assets/
 
 # --- NEW ---
 # Copy the built frontend from the 'frontend-builder' stage
