@@ -7,7 +7,6 @@ export function useAsk() {
   const {
     agentMode,
     addUserMessage,
-    addAssistantMessage,
     startStreamingMessage,
     appendToken,
     finalizeStream,
