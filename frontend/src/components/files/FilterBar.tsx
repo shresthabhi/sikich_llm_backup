@@ -27,8 +27,8 @@ const statusOptions = [
 ];
 
 const sortOptions = [
-  { value: "created_at", label: "Date uploaded" },
-  { value: "filename", label: "Filename" },
+  { value: "upload_timestamp", label: "Date uploaded" },
+  { value: "original_filename", label: "Filename" },
   { value: "file_size", label: "File size" },
 ];
 
