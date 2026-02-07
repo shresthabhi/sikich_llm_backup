@@ -73,14 +73,11 @@ class ReprocessingService(BaseService):
                     continue
                 elif process_name == "summarization":
                     self.ingest_service._generate_and_save_summary(file_hash, target_version, metadata_obj)
-                    success = True
                 elif process_name == "entity_extraction":
                     self.ingest_service._extract_and_save_entities(file_hash, target_version, metadata_obj)
-                    success = True
                 elif process_name == "graph_population":
                     if hasattr(self.ingest_service, '_populate_graph') and self.ingest_service.graph_repo:
                         self.ingest_service._populate_graph(file_hash, target_version, metadata_obj)
-                        success = True
                     else:
                         self.logger.warning("Graph population requested but graph_repo is not configured.")
                         failed.append({"file_hash": file_hash, "reason": "Graph repository not configured."})
@@ -88,6 +85,14 @@ class ReprocessingService(BaseService):
                 else:
                     self.logger.warning(f"Reprocessing for '{process_name}' is not yet implemented.")
                     failed.append({"file_hash": file_hash, "reason": f"Process '{process_name}' not implemented."})
+                    continue
+
+                # Check if the enrichment method actually stamped the version
+                # (they swallow exceptions internally, so we verify the stamp)
+                if metadata_obj.processing_versions.get(process_name) == target_version:
+                    success = True
+                else:
+                    failed.append({"file_hash": file_hash, "reason": f"{process_name} failed internally (check logs)"})
                     continue
 
                 if success:
