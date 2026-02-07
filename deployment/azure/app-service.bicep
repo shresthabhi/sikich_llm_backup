@@ -29,7 +29,8 @@ param imageName string = 'sikich-assistant-api'
 param azureOpenAIKey string
 
 param azureOpenAIEndpoint string
-param azureOpenAIChatDeployment string = 'chat-model'
+param azureOpenAIChatDeploymentSmart string = 'chat-model'
+param azureOpenAIChatDeploymentFast string = 'chat-model-fast'
 param azureOpenAIEmbeddingDeployment string = 'text-embedding-3-large'
 
 // Azure AI Search Configuration
@@ -48,6 +49,15 @@ param azureStorageContainer string = 'landing'
 
 // Azure Table Storage Configuration
 param azureMetadataTableName string = 'filemetadata'
+
+// Azure Cosmos DB Gremlin Configuration (optional – graph is disabled when empty)
+param cosmosGremlinEndpoint string = ''
+
+@secure()
+param cosmosGremlinKey string = ''
+
+param cosmosGremlinDatabase string = ''
+param cosmosGremlinGraph string = ''
 
 // Optional parameters
 param sikichLogLevel string = 'INFO'
@@ -186,8 +196,12 @@ resource appService 'Microsoft.Web/sites@2022-09-01' = {
           value: azureOpenAIEndpoint
         }
         {
-          name: 'AZURE_OPENAI_CHAT_DEPLOYMENT'
-          value: azureOpenAIChatDeployment
+          name: 'AZURE_OPENAI_CHAT_DEPLOYMENT_SMART'
+          value: azureOpenAIChatDeploymentSmart
+        }
+        {
+          name: 'AZURE_OPENAI_CHAT_DEPLOYMENT_FAST'
+          value: azureOpenAIChatDeploymentFast
         }
         {
           name: 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT'
@@ -228,6 +242,24 @@ resource appService 'Microsoft.Web/sites@2022-09-01' = {
         {
           name: 'SIKICH_LOG_LEVEL'
           value: sikichLogLevel
+        }
+
+        // Cosmos DB Gremlin (Graph)
+        {
+          name: 'COSMOS_GREMLIN_ENDPOINT'
+          value: cosmosGremlinEndpoint
+        }
+        {
+          name: 'COSMOS_GREMLIN_KEY'
+          value: cosmosGremlinKey
+        }
+        {
+          name: 'COSMOS_GREMLIN_DATABASE'
+          value: cosmosGremlinDatabase
+        }
+        {
+          name: 'COSMOS_GREMLIN_GRAPH'
+          value: cosmosGremlinGraph
         }
 
         // Docker settings (if using ACR)
@@ -310,8 +342,13 @@ resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment !=
           slotSetting: true
         }
         {
-          name: 'AZURE_OPENAI_CHAT_DEPLOYMENT'
-          value: azureOpenAIChatDeployment
+          name: 'AZURE_OPENAI_CHAT_DEPLOYMENT_SMART'
+          value: azureOpenAIChatDeploymentSmart
+          slotSetting: true
+        }
+        {
+          name: 'AZURE_OPENAI_CHAT_DEPLOYMENT_FAST'
+          value: azureOpenAIChatDeploymentFast
           slotSetting: true
         }
         {
@@ -360,6 +397,28 @@ resource stagingSlot 'Microsoft.Web/sites/slots@2022-09-01' = if (environment !=
         {
           name: 'SIKICH_LOG_LEVEL'
           value: sikichLogLevel
+          slotSetting: true
+        }
+
+        // Cosmos DB Gremlin (Graph)
+        {
+          name: 'COSMOS_GREMLIN_ENDPOINT'
+          value: cosmosGremlinEndpoint
+          slotSetting: true
+        }
+        {
+          name: 'COSMOS_GREMLIN_KEY'
+          value: cosmosGremlinKey
+          slotSetting: true
+        }
+        {
+          name: 'COSMOS_GREMLIN_DATABASE'
+          value: cosmosGremlinDatabase
+          slotSetting: true
+        }
+        {
+          name: 'COSMOS_GREMLIN_GRAPH'
+          value: cosmosGremlinGraph
           slotSetting: true
         }
 
