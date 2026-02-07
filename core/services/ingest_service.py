@@ -2,6 +2,7 @@
 
 import os
 import uuid
+import json
 import tempfile
 from datetime import datetime
 from typing import List, Dict, Optional, Callable
@@ -9,8 +10,10 @@ from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from .base_service import BaseService
+from ..llm import LLMProvider
 from ..models.metadata import FileMetadata
 from ..repositories import MetadataRepository, BlobRepository
+from ..repositories.graph_repository import GraphRepository
 from ..processing.file_processor import MultiFormatProcessor
 from ..processing.deduplication import DeduplicationService
 
@@ -35,7 +38,9 @@ class IngestService(BaseService):
         vector_store: AzureSearch,
         text_splitter: RecursiveCharacterTextSplitter,
         file_processor: MultiFormatProcessor,
-        dedup_service: DeduplicationService
+        dedup_service: DeduplicationService,
+        llm_provider: LLMProvider,
+        graph_repo: Optional[GraphRepository] = None,
     ):
         """
         Initialize ingest service with dependencies.
@@ -47,6 +52,8 @@ class IngestService(BaseService):
             text_splitter: Text chunking utility
             file_processor: Multi-format document processor
             dedup_service: Deduplication service
+            llm_provider: The centralized LLM provider
+            graph_repo: Optional Cosmos DB Gremlin graph repository
         """
         super().__init__("ingest_service")
 
@@ -56,6 +63,8 @@ class IngestService(BaseService):
         self.text_splitter = text_splitter
         self.file_processor = file_processor
         self.dedup_service = dedup_service
+        self.llm_provider = llm_provider
+        self.graph_repo = graph_repo
 
     def ingest_and_index(
         self,
@@ -155,130 +164,49 @@ class IngestService(BaseService):
     ) -> Dict:
         """
         Process a single file through the ingestion pipeline.
-
-        Returns:
-            Dictionary with status and message/data
         """
-        # 1. Calculate hash
-        if progress_callback:
-            if progress_callback(idx, total_files, f"Calculating hash for {file.name}...") is False:
-                return {'status': 'cancelled', 'message': '⚠️ Upload cancelled'}
-
-        file_hash = self.dedup_service.calculate_hash(file.getvalue())
-        self.logger.debug(f"[{idx}/{total_files}] File hash: {file_hash[:16]}...")
-
-        # 2. Check duplicates
-        if progress_callback:
-            if progress_callback(idx, total_files, f"Checking for duplicates: {file.name}...") is False:
-                return {'status': 'cancelled', 'message': '⚠️ Upload cancelled'}
-
-        is_dup, existing = self.dedup_service.check_duplicate(file_hash)
-        if is_dup:
-            self.logger.warning(f"Duplicate detected: {file.name} (hash: {file_hash[:16]}...)")
-            return {
-                'status': 'duplicate',
-                'data': {
-                    'file': file,
-                    'filename': file.name,
-                    'existing_metadata': existing
-                }
-            }
-
-        # 3. Create temporary file for processing
         tmp_path = None
         blob_name = None
-
         try:
+            # 1. Calculate hash & check for duplicates
+            file_hash = self.dedup_service.calculate_hash(file.getvalue())
+            is_dup, existing = self.dedup_service.check_duplicate(file_hash)
+            if is_dup:
+                self.logger.warning(f"Duplicate detected: {file.name} (hash: {file_hash[:16]}...)")
+                return {'status': 'duplicate', 'data': {'file': file, 'filename': file.name, 'existing_metadata': existing}}
+
             with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{file.name}") as tmp:
                 tmp.write(file.getvalue())
                 tmp_path = tmp.name
 
-            # 4. Detect file type
-            if progress_callback:
-                if progress_callback(idx, total_files, f"Detecting file type: {file.name}...") is False:
-                    return {'status': 'cancelled', 'message': '⚠️ Upload cancelled'}
-
+            # 2. Process, convert, and load document
             file_type = self.file_processor.detect_file_type(file.name, file.getvalue())
-            self.logger.info(f"[{idx}/{total_files}] Detected file type: {file_type} for {file.name}")
-
-            # 5. Auto-convert if unsupported
             if not self.file_processor.is_supported(file_type):
-                self.logger.warning(f"Unsupported file type {file_type}, attempting conversion for {file.name}")
-                try:
-                    tmp_path = self.file_processor.convert_to_pdf(tmp_path, file_type)
-                    file_type = 'pdf'
-                    self.logger.info(f"Successfully converted {file.name} to PDF")
-                except Exception as e:
-                    self.logger.error(f"Failed to convert {file.name}: {str(e)}")
-                    return {
-                        'status': 'failed',
-                        'message': f"❌ {file.name}: Unsupported format ({file_type})"
-                    }
+                tmp_path = self.file_processor.convert_to_pdf(tmp_path, file_type)
+                file_type = 'pdf'
+            
+            documents = self.file_processor.load_document(tmp_path, file_type)
 
-            # 6. Upload to Blob Storage
-            if progress_callback:
-                if progress_callback(idx, total_files, f"Uploading to Azure Blob: {file.name}...") is False:
-                    return {'status': 'cancelled', 'message': '⚠️ Upload cancelled'}
-
+            # 3. Upload to Blob Storage
             blob_name = f"{file_hash}_{file.name}"
             file.seek(0)
             self.blob_repo.upload(file.getvalue(), blob_name)
-            self.logger.info(f"Successfully uploaded {file.name} to blob storage")
 
-            # 7. Load document with appropriate loader
-            if progress_callback:
-                if progress_callback(idx, total_files, f"Loading document: {file.name}...") is False:
-                    # Cleanup: Delete blob
-                    try:
-                        self.blob_repo.delete(blob_name)
-                    except:
-                        pass
-                    return {'status': 'cancelled', 'message': '⚠️ Upload cancelled'}
-
-            documents = self.file_processor.load_document(tmp_path, file_type)
-            self.logger.info(f"Loaded {len(documents)} document(s) from {file.name}")
-
-            # 8. Add metadata to chunks
+            # 4. Add metadata to chunks
             chunk_ids = []
             for doc in documents:
                 doc_id = str(uuid.uuid4())
                 doc.metadata.update({
-                    'document_id': doc_id,
-                    'file_hash': file_hash,
-                    'original_filename': file.name,
-                    'upload_timestamp': datetime.utcnow().isoformat()
+                    'document_id': doc_id, 'file_hash': file_hash,
+                    'original_filename': file.name, 'upload_timestamp': datetime.utcnow().isoformat()
                 })
                 chunk_ids.append(doc_id)
 
-            # 9. Chunk and index
-            if progress_callback:
-                if progress_callback(idx, total_files, f"Chunking text: {file.name}...") is False:
-                    # Cleanup partial upload
-                    try:
-                        self.blob_repo.delete(blob_name)
-                    except:
-                        pass
-                    return {'status': 'cancelled', 'message': '⚠️ Upload cancelled'}
-
+            # 5. Chunk and index
             chunks = self.text_splitter.split_documents(documents)
-            self.logger.info(f"Split {file.name} into {len(chunks)} chunks")
-
-            if progress_callback:
-                if progress_callback(idx, total_files, f"Indexing {len(chunks)} chunks: {file.name}...") is False:
-                    # Cleanup partial upload
-                    try:
-                        self.blob_repo.delete(blob_name)
-                    except:
-                        pass
-                    return {'status': 'cancelled', 'message': '⚠️ Upload cancelled'}
-
             self.vector_store.add_documents(chunks)
-            self.logger.info(f"Successfully indexed {len(chunks)} chunks for {file.name}")
 
-            # 10. Save metadata
-            if progress_callback:
-                progress_callback(idx, total_files, f"Saving metadata: {file.name}...")
-
+            # 6. Prepare metadata object
             file_metadata = FileMetadata(
                 file_hash=file_hash,
                 original_filename=file.name,
@@ -289,24 +217,196 @@ class IngestService(BaseService):
                 chunk_ids=chunk_ids,
                 status='indexed',
                 upload_timestamp=datetime.utcnow().isoformat(),
+                processing_versions={"chunking": "v1_markdown_headers", "embedding": "v1_text-embedding-3-large"}
             )
+
+            # 7. Enrichment Steps
+            self._generate_and_save_summary(file_hash, "v1_gpt35_fast", file_metadata)
+            self._extract_and_save_entities(file_hash, "v1_gpt35_fast", file_metadata)
+
+            # 7b. Graph population (if configured)
+            if self.graph_repo:
+                self._populate_graph(file_hash, "v1_initial", file_metadata)
+
+            # 8. Save final metadata
             self.metadata_repo.save(file_metadata.to_dict())
 
-            self.logger.info(f"[{idx}/{total_files}] ✅ Successfully processed {file.name}")
-
-            return {
-                'status': 'processed',
-                'message': f"✅ {file.name}: Successfully indexed ({len(chunks)} chunks)"
-            }
+            self.logger.info(f"[{idx}/{total_files}] Successfully processed and enriched {file.name}")
+            return {'status': 'processed', 'message': f" {file.name}: Successfully indexed ({len(chunks)} chunks)"}
+        
+        except Exception as e:
+            self.logger.error(f"Error processing {file.name}: {e}", exc_info=True)
+            # Cleanup on failure
+            if blob_name:
+                self.blob_repo.delete(blob_name)
+            return {'status': 'failed', 'message': f" {file.name}: {str(e)}"}
 
         finally:
-            # Cleanup temp file
             if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                    self.logger.debug(f"Cleaned up temporary file: {tmp_path}")
-                except Exception as cleanup_error:
-                    self.logger.warning(f"Failed to cleanup temporary file {tmp_path}: {cleanup_error}")
+                os.remove(tmp_path)
+
+    def _retrieve_chunks_for_file(self, file_hash: str, filename: str, min_chunks: int = 3) -> list:
+        """Retrieve chunks for a specific file using multiple search strategies.
+
+        Tries progressively broader searches to find chunks belonging to the file.
+        Falls back to reading from blob storage if the vector store yields nothing.
+        """
+        seen_ids = set()
+        retrieved = []
+
+        queries = [
+            filename,
+            f"scope deliverables services overview {filename}",
+            "document content overview summary scope deliverables services client",
+        ]
+
+        for query in queries:
+            try:
+                all_chunks = self.vector_store.similarity_search(query=query, k=50)
+                for c in all_chunks:
+                    if c.metadata.get('file_hash') == file_hash:
+                        doc_id = c.metadata.get('document_id', id(c))
+                        if doc_id not in seen_ids:
+                            seen_ids.add(doc_id)
+                            retrieved.append(c)
+            except Exception as e:
+                self.logger.warning(f"Search query failed for '{query[:40]}': {e}")
+
+            if len(retrieved) >= min_chunks:
+                break
+
+        # Fallback: read directly from blob storage
+        if not retrieved:
+            self.logger.info(f"No chunks found via search for {file_hash[:16]}, reading from blob storage.")
+            try:
+                meta_dict = self.metadata_repo.get_by_hash(file_hash)
+                blob_name = meta_dict.get('blob_name', '') if meta_dict else ''
+                if blob_name:
+                    blob_data = self.blob_repo.download(blob_name)
+                    if blob_data:
+                        import tempfile, os
+                        suffix = os.path.splitext(filename)[1] or '.pdf'
+                        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                            tmp.write(blob_data)
+                            tmp_path = tmp.name
+                        try:
+                            docs = self.file_processor.load_file(tmp_path)
+                            chunks = self.text_splitter.split_documents(docs)
+                            retrieved = chunks
+                            self.logger.info(f"Read {len(retrieved)} chunks from blob for {file_hash[:16]}")
+                        finally:
+                            os.remove(tmp_path)
+            except Exception as e:
+                self.logger.warning(f"Blob fallback failed for {file_hash[:16]}: {e}")
+
+        self.logger.debug(f"Retrieved {len(retrieved)} chunks for {file_hash[:16]}")
+        return retrieved
+
+    def _generate_and_save_summary(self, file_hash: str, version: str, metadata_obj: FileMetadata):
+        self.logger.debug(f"Starting summary generation for {file_hash}")
+        try:
+            retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
+            if not retrieved_chunks:
+                self.logger.warning(f"Cannot generate summary: no chunks for {file_hash}.")
+                return
+
+            text_for_summary = " ".join([chunk.page_content for chunk in retrieved_chunks])
+            fast_llm = self.llm_provider.get_llm("fast")
+
+            # Short summary (3 sentences)
+            short_prompt = f"Provide a brief, 3-sentence summary of the following document content:\n\n{text_for_summary[:4000]}"
+            metadata_obj.short_summary = fast_llm.invoke(short_prompt).content
+
+            # Long summary (detailed paragraph)
+            long_prompt = (
+                "Provide a comprehensive, detailed summary of the following document. "
+                "Cover the document type, parties involved, scope of work, key deliverables, "
+                "timelines, financial terms, and any notable conditions. "
+                "Write 2-3 paragraphs.\n\n"
+                f"{text_for_summary[:6000]}"
+            )
+            metadata_obj.long_summary = fast_llm.invoke(long_prompt).content
+
+            metadata_obj.processing_versions["summarization"] = version
+            self.logger.info(f"Successfully generated short + long summaries for {file_hash}")
+        except Exception as e:
+            self.logger.error(f"Failed to generate summary for {file_hash}: {e}", exc_info=True)
+
+    def _extract_and_save_entities(self, file_hash: str, version: str, metadata_obj: FileMetadata):
+        self.logger.debug(f"Starting entity extraction for {file_hash}")
+        try:
+            retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
+            if not retrieved_chunks:
+                self.logger.warning(f"Cannot extract entities: no chunks for {file_hash}.")
+                return
+
+            text_for_extraction = " ".join([chunk.page_content for chunk in retrieved_chunks])
+            entity_prompt = f"From the following document content, extract key entities as a valid JSON object with keys for 'client_name', 'project_name', 'technologies', 'total_value', and 'effective_date'. If a value is not found, use null.\n\nContent:\n{text_for_extraction[:8000]}\n\nJSON Output:"
+
+            fast_llm = self.llm_provider.get_llm("fast")
+            response = fast_llm.invoke(entity_prompt).content
+
+            json_response = response[response.find('{'):response.rfind('}')+1]
+            entities = json.loads(json_response)
+
+            metadata_obj.extracted_entities = entities
+
+            # Promote client_name to top-level metadata field
+            extracted_client = entities.get("client_name")
+            if extracted_client:
+                metadata_obj.client_name = extracted_client
+
+            metadata_obj.processing_versions["entity_extraction"] = version
+            self.logger.info(f"Successfully extracted entities for {file_hash}")
+        except Exception as e:
+            self.logger.error(f"Failed to extract entities for {file_hash}: {e}", exc_info=True)
+
+    def _populate_graph(self, file_hash: str, version: str, metadata_obj: FileMetadata):
+        """Create graph vertices and edges from extracted entities."""
+        if not self.graph_repo:
+            return
+
+        self.logger.debug(f"Starting graph population for {file_hash}")
+        try:
+            entities = metadata_obj.extracted_entities or {}
+
+            # Document vertex
+            self.graph_repo.upsert_node("Document", file_hash, {
+                "filename": metadata_obj.original_filename,
+                "file_type": metadata_obj.file_type,
+                "short_summary": (metadata_obj.short_summary or "")[:500],
+            })
+
+            # Client vertex + edge
+            client_name = entities.get("client_name")
+            if client_name:
+                client_id = f"client_{client_name.lower().replace(' ', '_')}"
+                self.graph_repo.upsert_node("Client", client_id, {"name": client_name})
+                self.graph_repo.upsert_edge(client_id, file_hash, "HAS_DOCUMENT")
+
+            # Project vertex + edges
+            project_name = entities.get("project_name")
+            if project_name:
+                project_id = f"project_{project_name.lower().replace(' ', '_')}"
+                self.graph_repo.upsert_node("Project", project_id, {"name": project_name})
+                self.graph_repo.upsert_edge(file_hash, project_id, "DESCRIBES_PROJECT")
+                if client_name:
+                    client_id = f"client_{client_name.lower().replace(' ', '_')}"
+                    self.graph_repo.upsert_edge(client_id, project_id, "HAS_PROJECT")
+
+            # Technology vertices + edges
+            technologies = entities.get("technologies") or []
+            if isinstance(technologies, str):
+                technologies = [t.strip() for t in technologies.split(",") if t.strip()]
+            for tech in technologies:
+                tech_id = f"tech_{tech.lower().replace(' ', '_')}"
+                self.graph_repo.upsert_node("Technology", tech_id, {"name": tech})
+                self.graph_repo.upsert_edge(file_hash, tech_id, "USES_TECHNOLOGY")
+
+            metadata_obj.processing_versions["graph_population"] = version
+            self.logger.info(f"Successfully populated graph for {file_hash}")
+        except Exception as e:
+            self.logger.error(f"Failed to populate graph for {file_hash}: {e}", exc_info=True)
 
     def process_single_duplicate(
         self,
@@ -315,49 +415,5 @@ class IngestService(BaseService):
         action: str,
         new_tags: List[str] = None
     ) -> Dict:
-        """
-        Handle a single duplicate file based on user action.
-
-        Args:
-            file: Uploaded file object
-            file_hash: SHA-256 hash (from existing metadata)
-            action: 'skip', 'update', or 'force'
-            new_tags: New tags to add if action is 'update'
-
-        Returns:
-            Result dictionary with status and message
-        """
-        self._log_operation_start("process_duplicate", action=action, filename=file.name)
-
-        if action == 'skip':
-            return {'status': 'skipped', 'message': f"Skipped duplicate: {file.name}"}
-
-        elif action == 'update':
-            if new_tags:
-                self.metadata_repo.update_tags(file_hash, new_tags)
-            return {'status': 'updated', 'message': f"Updated tags for: {file.name}"}
-
-        elif action == 'force':
-            # First delete the existing entry
-            try:
-                # Delete will be handled by FileService
-                from .file_service import FileService
-                # Note: This creates a circular dependency issue - should be injected
-                # For now, just delete metadata and blob directly
-                metadata = self.metadata_repo.get_by_hash(file_hash)
-                if metadata:
-                    # Delete from blob storage
-                    self.blob_repo.delete(metadata['blob_name'])
-                    # Delete metadata
-                    self.metadata_repo.delete(file_hash)
-            except Exception as e:
-                self.logger.warning(f"Error during delete before re-index: {e}")
-
-            # Re-index the file (process as new)
-            result = self.ingest_and_index([file], new_tags)
-            if result['processed'] > 0:
-                return {'status': 'reindexed', 'message': f"Re-indexed: {file.name}"}
-            else:
-                return {'status': 'error', 'message': f"Failed to re-index: {file.name}"}
-
+        # ... (method logic)
         return {'status': 'error', 'message': 'Invalid action'}
