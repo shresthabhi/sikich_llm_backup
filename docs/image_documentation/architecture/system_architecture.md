@@ -55,7 +55,8 @@ style FrontendLayer fill:#d1e8ff,stroke:#333,stroke-width:2px;
 style ApiLayer fill:#d1ffd6,stroke:#333,stroke-width:2px;
 style CoreLogicLayer fill:#ffe8d1,stroke:#333,stroke-width:2px;
 style DeploymentEnv fill:#f0f0f0,stroke:#333,stroke-width:2px;
-style AzureCloudServices fill:#e0f2f7,stroke:#333,stroke-width:2px;```
+style AzureCloudServices fill:#e0f2f7,stroke:#333,stroke-width:2px;
+```
 
 ### Description
 
