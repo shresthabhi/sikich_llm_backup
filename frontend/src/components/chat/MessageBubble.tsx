@@ -8,7 +8,7 @@ function renderMarkdown(text: string) {
     .replace(/\n/g, "<br />");
 }
 
-export default function MessageBubble({ message }: { message: ChatMessage }) {
+export default function MessageBubble({ message, isStreaming = false }: { message: ChatMessage; isStreaming?: boolean }) {
   const isUser = message.role === "user";
 
   return (
@@ -22,7 +22,9 @@ export default function MessageBubble({ message }: { message: ChatMessage }) {
       >
         <div
           className="text-sm leading-relaxed whitespace-pre-wrap break-words"
-          dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }}
+          dangerouslySetInnerHTML={{
+            __html: renderMarkdown(message.content) + (isStreaming ? '<span class="animate-pulse">|</span>' : ""),
+          }}
         />
 
         {!isUser && message.sources && message.sources.length > 0 && (
