@@ -281,17 +281,22 @@ Answer:"""
         Yields:
             Tuples of (token, sources) -- one is always None per yield.
         """
+        import time
+
         self._log_operation_start("ask_agent_stream", query=query[:100])
 
         try:
             # Run agent normally to get answer + sources
             answer, sources = self.ask_agent(query, chat_history=chat_history)
 
-            # Stream the answer in word-sized chunks for a responsive feel
+            # Stream the answer in word-sized chunks for a responsive feel.
+            # The small sleep forces the OS to flush each SSE event separately
+            # so the browser receives them incrementally.
             words = answer.split(" ")
             for i, word in enumerate(words):
                 token = word if i == 0 else " " + word
                 yield (token, None)
+                time.sleep(0.02)
 
             yield (None, sources)
 
