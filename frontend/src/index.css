@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* Blinking cursor for streaming chat */
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
 /* Scrollbar styling */
 ::-webkit-scrollbar {
   width: 6px;
