@@ -30,6 +30,13 @@ def query_agent(body: QueryRequest):
     return APIResponse.ok(QueryResult(answer=answer, sources=sources).model_dump())
 
 
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Connection": "keep-alive",
+}
+
+
 @router.post("/stream")
 def query_stream(body: QueryRequest):
     """Streaming simple RAG query via SSE."""
@@ -46,7 +53,11 @@ def query_stream(body: QueryRequest):
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
 
 
 @router.post("/agent/stream")
@@ -67,4 +78,8 @@ def query_agent_stream(body: QueryRequest):
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
