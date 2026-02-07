@@ -70,7 +70,12 @@ class GraphRepository:
     # ------------------------------------------------------------------
 
     def upsert_node(self, label: str, node_id: str, properties: Optional[Dict[str, Any]] = None) -> None:
-        """Create or update a vertex with the given label, id, and properties."""
+        """Create or update a vertex with the given label, id, and properties.
+
+        Cosmos DB Gremlin requires every vertex to carry the partition-key
+        property (``pk``).  We use the vertex *label* as the pk value so
+        that vertices of the same type share a partition.
+        """
         props = properties or {}
         # Build property chain for Gremlin
         prop_chain = ""
@@ -78,9 +83,11 @@ class GraphRepository:
             escaped = str(v).replace("'", "\\'")
             prop_chain += f".property('{k}', '{escaped}')"
 
+        # Cosmos DB partition-key aware lookup: g.V([pk, id])
+        pk = label
         query = (
-            f"g.V('{node_id}').fold()"
-            f".coalesce(unfold(), addV('{label}').property('id', '{node_id}'){prop_chain})"
+            f"g.V(['{pk}', '{node_id}']).fold()"
+            f".coalesce(unfold(), addV('{label}').property('id', '{node_id}').property('pk', '{pk}'){prop_chain})"
             f"{prop_chain}"
         )
         self.run_gremlin_query(query)
@@ -90,19 +97,29 @@ class GraphRepository:
         from_id: str,
         to_id: str,
         edge_label: str,
+        from_pk: str = "",
+        to_pk: str = "",
         properties: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Create an edge if it does not already exist between two vertices."""
+        """Create an edge if it does not already exist between two vertices.
+
+        ``from_pk`` / ``to_pk`` are the partition-key values of the source
+        and target vertices (needed for efficient lookup on Cosmos DB).
+        """
         props = properties or {}
         prop_chain = ""
         for k, v in props.items():
             escaped = str(v).replace("'", "\\'")
             prop_chain += f".property('{k}', '{escaped}')"
 
+        # Use pk-aware vertex lookup when pk values are provided
+        from_v = f"g.V(['{from_pk}', '{from_id}'])" if from_pk else f"g.V('{from_id}')"
+        to_v = f"g.V(['{to_pk}', '{to_id}'])" if to_pk else f"g.V('{to_id}')"
+
         query = (
-            f"g.V('{from_id}').coalesce("
+            f"{from_v}.coalesce("
             f"outE('{edge_label}').where(inV().hasId('{to_id}')),"
-            f"addE('{edge_label}').to(g.V('{to_id}')){prop_chain}"
+            f"addE('{edge_label}').to({to_v}){prop_chain}"
             f")"
         )
         self.run_gremlin_query(query)
@@ -121,7 +138,7 @@ class GraphRepository:
         try:
             # Drop the Document vertex (Cosmos DB automatically drops
             # edges attached to a vertex when the vertex is dropped).
-            self.run_gremlin_query(f"g.V('{file_hash}').drop()")
+            self.run_gremlin_query(f"g.V(['Document', '{file_hash}']).drop()")
 
             # Clean up orphaned vertices: Client, Project, Technology
             # that no longer have any edges.
