@@ -56,7 +56,7 @@ export default function DocumentsPage() {
               key={d.file_hash}
               filename={d.original_filename}
               clientName={d.custom_fields?.client_name as string | undefined}
-              generationDate={d.created_at ?? undefined}
+              generationDate={d.upload_timestamp ?? undefined}
               templateId={d.custom_fields?.template_id as string | undefined}
               onDelete={() => handleDelete(d.file_hash)}
             />
