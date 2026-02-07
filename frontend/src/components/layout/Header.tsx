@@ -3,15 +3,18 @@ import { NavLink } from "react-router-dom";
 const links = [
   { to: "/chat", label: "Chat" },
   { to: "/files", label: "Files" },
-  { to: "/documents", label: "Documents" },
+  // { to: "/documents", label: "Documents" },  // disabled for now
 ] as const;
 
 export default function Header() {
   return (
     <header className="sticky top-0 z-40 border-b bg-white">
       <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
-        <NavLink to="/chat" className="text-lg font-bold text-gray-900">
-          Sikich Assistant
+        <NavLink to="/chat" className="flex items-center gap-2">
+          <img src="/sikich-logo.svg" alt="Sikich" className="h-7 w-7" />
+          <span className="text-lg font-bold text-gray-900">
+            Sikich <span className="text-blue-600">Compass</span>
+          </span>
         </NavLink>
 
         <nav className="flex gap-1">
