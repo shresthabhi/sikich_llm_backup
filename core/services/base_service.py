@@ -1,6 +1,5 @@
 """Base service class with common dependencies"""
 
-from typing import Optional
 from ..utils.logger import setup_logger
 
 
@@ -31,7 +30,7 @@ class BaseService:
 
     def _log_operation_end(self, operation: str, success: bool = True, **kwargs):
         """Log the end of an operation with results"""
-        status = "✅ Success" if success else "❌ Failed"
+        status = "Success" if success else "Failed"
         params_str = ', '.join(f"{k}={v}" for k, v in kwargs.items())
         self.logger.info(f"{status} {operation}: {params_str}")
 
