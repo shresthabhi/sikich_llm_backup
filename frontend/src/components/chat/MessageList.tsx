@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useChatStore } from "@/stores/chatStore";
 import MessageBubble from "./MessageBubble";
-import { Spinner } from "@/components/ui/Badge";
 import EmptyState from "@/components/ui/EmptyState";
 
 export default function MessageList() {
@@ -27,17 +26,8 @@ export default function MessageList() {
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4">
       {messages.map((m) => (
-        <MessageBubble key={m.id} message={m} />
+        <MessageBubble key={m.id} message={m} isStreaming={isLoading && m === messages[messages.length - 1] && m.role === "assistant"} />
       ))}
-
-      {isLoading && (
-        <div className="flex justify-start">
-          <div className="flex items-center gap-2 rounded-2xl border bg-white px-4 py-3 shadow-sm">
-            <Spinner className="h-4 w-4" />
-            <span className="text-sm text-gray-500">Thinking...</span>
-          </div>
-        </div>
-      )}
 
       <div ref={bottomRef} />
     </div>
