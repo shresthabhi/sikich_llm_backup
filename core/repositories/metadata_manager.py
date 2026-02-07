@@ -2,9 +2,8 @@
 
 import os
 import json
-from datetime import datetime
 from typing import List, Dict, Optional, Any
-from azure.data.tables import TableServiceClient, TableClient
+from azure.data.tables import TableServiceClient
 from azure.core.exceptions import ResourceNotFoundError
 
 from ..models.metadata import FileMetadata
@@ -85,6 +84,7 @@ class FileMetadataManager:
                 'client_name': metadata.get('client_name', ''),
                 'document_type': metadata.get('document_type', ''),
                 'variables_used': metadata.get('variables_used', ''),
+                'processing_versions': json.dumps(metadata.get('processing_versions', {})),
             }
         else:
             raise TypeError(f"Expected FileMetadata or dict, got {type(metadata)}")
@@ -363,6 +363,40 @@ class FileMetadataManager:
                 failed.append({"file_hash": fh, "error": str(e)})
 
         return {"updated": updated, "failed": failed}
+
+    def find_files_without_version(self, process_name: str, target_version: str) -> List[Dict]:
+        """Return metadata dicts for files missing *target_version* under *process_name*."""
+        try:
+            entities = list(self.table_client.list_entities())
+            results: List[Dict] = []
+            for entity in entities:
+                meta = FileMetadata.from_table_entity(entity).to_dict()
+                versions = meta.get("processing_versions", {})
+                if versions.get(process_name) != target_version:
+                    results.append(meta)
+            return results
+        except Exception as e:
+            print(f"Error finding files without version: {e}")
+            return []
+
+    def update_metadata(self, file_hash: str, updates: Dict[str, Any]) -> bool:
+        """Merge *updates* into an existing metadata record (Azure Table merge mode)."""
+        meta = self.get_file_by_hash(file_hash)
+        if not meta:
+            raise ValueError(f"File with hash {file_hash} not found")
+
+        entity: Dict[str, Any] = {
+            "PartitionKey": file_hash,
+            "RowKey": meta["upload_timestamp"],
+        }
+        for key, value in updates.items():
+            if isinstance(value, (dict, list)):
+                entity[key] = json.dumps(value)
+            else:
+                entity[key] = value
+
+        self.table_client.update_entity(entity, mode="merge")
+        return True
 
     def update_custom_fields(self, file_hash: str, custom_fields: Dict[str, Any]) -> Dict[str, Any]:
         """Merge *custom_fields* into the existing ``custom_fields`` JSON column.
