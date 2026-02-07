@@ -1,6 +1,8 @@
 """Query / RAG endpoints."""
 
-from fastapi import APIRouter, HTTPException
+import json
+from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 
 from api.dependencies import get_orchestrator
 from api.schemas.query import QueryRequest, QueryResult
@@ -26,3 +28,43 @@ def query_agent(body: QueryRequest):
         chat_history=body.chat_history,
     )
     return APIResponse.ok(QueryResult(answer=answer, sources=sources).model_dump())
+
+
+@router.post("/stream")
+def query_stream(body: QueryRequest):
+    """Streaming simple RAG query via SSE."""
+    orch = get_orchestrator()
+
+    def event_generator():
+        try:
+            for token, sources in orch.query_service.ask_stream(body.question):
+                if token is not None:
+                    yield f"data: {json.dumps({'token': token})}\n\n"
+                if sources is not None:
+                    yield f"data: {json.dumps({'sources': sources})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.post("/agent/stream")
+def query_agent_stream(body: QueryRequest):
+    """Streaming agent RAG query via SSE."""
+    orch = get_orchestrator()
+
+    def event_generator():
+        try:
+            for token, sources in orch.query_service.ask_agent_stream(
+                body.question, chat_history=body.chat_history
+            ):
+                if token is not None:
+                    yield f"data: {json.dumps({'token': token})}\n\n"
+                if sources is not None:
+                    yield f"data: {json.dumps({'sources': sources})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
