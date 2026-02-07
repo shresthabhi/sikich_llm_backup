@@ -141,3 +141,9 @@ class AzureTableMetadataRepository(MetadataRepository):
 
     def update_custom_fields(self, file_hash: str, custom_fields: Dict[str, Any]) -> Dict[str, Any]:
         return self.manager.update_custom_fields(file_hash, custom_fields)
+
+    def find_files_without_version(self, process_name: str, target_version: str) -> List[Dict]:
+        return self.manager.find_files_without_version(process_name, target_version)
+
+    def update_metadata(self, file_hash: str, updates: Dict[str, Any]) -> bool:
+        return self.manager.update_metadata(file_hash, updates)
