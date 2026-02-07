@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useChatStore } from "@/stores/chatStore";
 import MessageBubble from "./MessageBubble";
-import EmptyState from "@/components/ui/EmptyState";
 
 export default function MessageList() {
   const { messages, isLoading } = useChatStore();
@@ -13,12 +12,20 @@ export default function MessageList() {
 
   if (messages.length === 0 && !isLoading) {
     return (
-      <div className="flex flex-1 items-center justify-center">
-        <EmptyState
-          icon="chat"
-          title="Start a conversation"
-          description="Ask a question about your documents"
+      <div className="flex flex-1 flex-col items-center justify-center gap-5 text-center">
+        <img
+          src="/sikich-text-logo.svg"
+          alt="Sikich"
+          className="h-10 opacity-80"
         />
+        <div>
+          <h3 className="text-sm font-medium text-gray-900">
+            Welcome to Sikich Compass
+          </h3>
+          <p className="mt-1 text-sm text-gray-500">
+            Ask a question about your documents to get started
+          </p>
+        </div>
       </div>
     );
   }
