@@ -19,7 +19,8 @@ class Settings:
         # Azure OpenAI Configuration
         self.azure_openai_endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
         self.azure_openai_api_key = os.getenv("AZURE_OPENAI_API_KEY")
-        self.azure_openai_chat_deployment = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT")
+        self.azure_openai_chat_deployment_smart = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT_SMART", "gpt-4")
+        self.azure_openai_chat_deployment_fast = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT_FAST", "gpt-35-turbo")
         self.azure_openai_embedding_deployment = os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT")
         self.azure_openai_api_version = "2024-02-01"
 
@@ -43,6 +44,12 @@ class Settings:
         # Logging Configuration
         self.log_level = os.getenv("SIKICH_LOG_LEVEL", "INFO")
 
+        # Azure Cosmos DB Gremlin (Graph) Configuration -- optional
+        self.cosmos_gremlin_endpoint = os.getenv("COSMOS_GREMLIN_ENDPOINT")
+        self.cosmos_gremlin_key = os.getenv("COSMOS_GREMLIN_KEY")
+        self.cosmos_gremlin_database = os.getenv("COSMOS_GREMLIN_DATABASE", "sikich-graph-db")
+        self.cosmos_gremlin_graph = os.getenv("COSMOS_GREMLIN_GRAPH", "documents")
+
         # Document Generation Configuration
         self.templates_dir = "templates"
 
@@ -54,7 +61,8 @@ class Settings:
         required = [
             ("AZURE_OPENAI_ENDPOINT", self.azure_openai_endpoint),
             ("AZURE_OPENAI_API_KEY", self.azure_openai_api_key),
-            ("AZURE_OPENAI_CHAT_DEPLOYMENT", self.azure_openai_chat_deployment),
+            ("AZURE_OPENAI_CHAT_DEPLOYMENT_SMART", self.azure_openai_chat_deployment_smart),
+            ("AZURE_OPENAI_CHAT_DEPLOYMENT_FAST", self.azure_openai_chat_deployment_fast),
             ("AZURE_OPENAI_EMBEDDING_DEPLOYMENT", self.azure_openai_embedding_deployment),
             ("AZURE_SEARCH_ENDPOINT", self.azure_search_endpoint),
             ("AZURE_SEARCH_KEY", self.azure_search_key),
@@ -69,6 +77,11 @@ class Settings:
                 f"Missing required environment variables: {', '.join(missing)}. "
                 f"Please check your .env file."
             )
+
+    @property
+    def graph_enabled(self) -> bool:
+        """True when Cosmos Gremlin endpoint and key are both configured."""
+        return bool(self.cosmos_gremlin_endpoint and self.cosmos_gremlin_key)
 
     def get_storage_account_credentials(self) -> tuple[Optional[str], Optional[str]]:
         """
