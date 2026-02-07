@@ -187,14 +187,19 @@ jobs:
               location=${{ env.DEPLOY_LOCATION }} \
               azureOpenAIKey="${{ secrets.AZURE_OPENAI_API_KEY }}" \
               azureOpenAIEndpoint="${{ secrets.AZURE_OPENAI_ENDPOINT }}" \
-              azureOpenAIChatDeployment="${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}" \
+              azureOpenAIChatDeploymentSmart="${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT_SMART }}" \
+              azureOpenAIChatDeploymentFast="${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT_FAST }}" \
               azureOpenAIEmbeddingDeployment="${{ secrets.AZURE_OPENAI_EMBEDDING_DEPLOYMENT }}" \
               azureSearchEndpoint="${{ secrets.AZURE_SEARCH_ENDPOINT }}" \
               azureSearchKey="${{ secrets.AZURE_SEARCH_KEY }}" \
               azureSearchIndexName="${{ secrets.AZURE_SEARCH_INDEX_NAME }}" \
               azureStorageConnectionString="${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}" \
               azureStorageContainer="${{ secrets.AZURE_STORAGE_CONTAINER }}" \
-              azureMetadataTableName="${{ secrets.AZURE_METADATA_TABLE_NAME }}"
+              azureMetadataTableName="${{ secrets.AZURE_METADATA_TABLE_NAME }}" \
+              cosmosGremlinEndpoint="${{ secrets.COSMOS_GREMLIN_ENDPOINT }}" \
+              cosmosGremlinKey="${{ secrets.COSMOS_GREMLIN_KEY }}" \
+              cosmosGremlinDatabase="${{ secrets.COSMOS_GREMLIN_DATABASE }}" \
+              cosmosGremlinGraph="${{ secrets.COSMOS_GREMLIN_GRAPH }}"
 
           # Get the app URL
           APP_URL=$(az deployment group show \
@@ -313,14 +318,19 @@ jobs:
               location=${{ env.DEPLOY_LOCATION }} \
               azureOpenAIKey="${{ secrets.AZURE_OPENAI_API_KEY }}" \
               azureOpenAIEndpoint="${{ secrets.AZURE_OPENAI_ENDPOINT }}" \
-              azureOpenAIChatDeployment="${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}" \
+              azureOpenAIChatDeploymentSmart="${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT_SMART }}" \
+              azureOpenAIChatDeploymentFast="${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT_FAST }}" \
               azureOpenAIEmbeddingDeployment="${{ secrets.AZURE_OPENAI_EMBEDDING_DEPLOYMENT }}" \
               azureSearchEndpoint="${{ secrets.AZURE_SEARCH_ENDPOINT }}" \
               azureSearchKey="${{ secrets.AZURE_SEARCH_KEY }}" \
               azureSearchIndexName="${{ secrets.AZURE_SEARCH_INDEX_NAME }}" \
               azureStorageConnectionString="${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}" \
               azureStorageContainer="${{ secrets.AZURE_STORAGE_CONTAINER }}" \
-              azureMetadataTableName="${{ secrets.AZURE_METADATA_TABLE_NAME }}"
+              azureMetadataTableName="${{ secrets.AZURE_METADATA_TABLE_NAME }}" \
+              cosmosGremlinEndpoint="${{ secrets.COSMOS_GREMLIN_ENDPOINT }}" \
+              cosmosGremlinKey="${{ secrets.COSMOS_GREMLIN_KEY }}" \
+              cosmosGremlinDatabase="${{ secrets.COSMOS_GREMLIN_DATABASE }}" \
+              cosmosGremlinGraph="${{ secrets.COSMOS_GREMLIN_GRAPH }}"
 
           # Get the staging slot URL first
           STAGING_SLOT_URL=$(az deployment group show \
