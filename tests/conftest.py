@@ -3,7 +3,7 @@
 import os
 import sys
 import pytest
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import MagicMock
 
 # Add the project root to the path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -15,7 +15,8 @@ def mock_env_vars(monkeypatch):
     env_vars = {
         "AZURE_OPENAI_ENDPOINT": "https://test.openai.azure.com/",
         "AZURE_OPENAI_API_KEY": "test-api-key-12345",
-        "AZURE_OPENAI_CHAT_DEPLOYMENT": "gpt-4",
+        "AZURE_OPENAI_CHAT_DEPLOYMENT_SMART": "gpt-4-turbo",
+        "AZURE_OPENAI_CHAT_DEPLOYMENT_FAST": "gpt-35-turbo",
         "AZURE_OPENAI_EMBEDDING_DEPLOYMENT": "text-embedding-3-large",
         "AZURE_SEARCH_ENDPOINT": "https://test.search.windows.net",
         "AZURE_SEARCH_KEY": "test-search-key-12345",
