@@ -27,11 +27,15 @@ export default function FilesPage() {
 
   const setParam = useCallback(
     <K extends keyof SearchParams>(key: K, value: SearchParams[K]) => {
-      setParams((p) => ({
-        ...p,
-        [key]: value,
-        page: key === "page" ? (value as number) : 1,
-      }));
+      setParams((p) => {
+        // Skip no-op updates — avoids resetting page when value didn't change
+        if (p[key] === value) return p;
+        return {
+          ...p,
+          [key]: value,
+          page: key === "page" ? (value as number) : 1,
+        };
+      });
     },
     [],
   );
@@ -97,7 +101,7 @@ export default function FilesPage() {
       <FileTable
         items={data?.items ?? []}
         total={data?.total ?? 0}
-        page={data?.page ?? 1}
+        page={params.page ?? 1}
         totalPages={data?.total_pages ?? 1}
         onPageChange={(p) => setParam("page", p)}
         isLoading={isLoading}
