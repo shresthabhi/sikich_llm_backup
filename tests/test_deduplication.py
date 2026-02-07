@@ -1,8 +1,7 @@
 """Tests for core/processing/deduplication.py"""
 
-import pytest
 import hashlib
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock
 from io import BytesIO
 
 
