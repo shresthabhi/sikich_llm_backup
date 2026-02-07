@@ -1,10 +1,9 @@
 """FileMetadata Pydantic model -- single source of truth for file metadata schema."""
 
 import json
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 
 class FileMetadata(BaseModel):
@@ -35,6 +34,7 @@ class FileMetadata(BaseModel):
     long_summary: str = ""
     extracted_entities: Dict[str, Any] = Field(default_factory=dict)
     custom_fields: Dict[str, Any] = Field(default_factory=dict)
+    processing_versions: Dict[str, str] = Field(default_factory=dict)
 
     # --- Generated-document fields -----------------------------------------
     document_id: str = ""
@@ -73,6 +73,7 @@ class FileMetadata(BaseModel):
             "long_summary": self.long_summary,
             "extracted_entities": json.dumps(self.extracted_entities),
             "custom_fields": json.dumps(self.custom_fields),
+            "processing_versions": json.dumps(self.processing_versions),
             # Generated-document fields
             "document_id": self.document_id,
             "template_id": self.template_id,
@@ -117,6 +118,7 @@ class FileMetadata(BaseModel):
             long_summary=entity.get("long_summary", ""),
             extracted_entities=_safe_json_loads(entity.get("extracted_entities"), {}),
             custom_fields=_safe_json_loads(entity.get("custom_fields"), {}),
+            processing_versions=_safe_json_loads(entity.get("processing_versions"), {}),
             document_id=entity.get("document_id", ""),
             template_id=entity.get("template_id", ""),
             generation_date=entity.get("generation_date", ""),
