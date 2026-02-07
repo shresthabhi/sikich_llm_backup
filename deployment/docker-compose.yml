@@ -5,14 +5,15 @@ services:
     build:
       context: ..
       dockerfile: deployment/Dockerfile
-    container_name: sikich-assistant-api
+    container_name: sikich-compass-api
     ports:
       - "8000:8000"
     environment:
       # Azure OpenAI Configuration
       - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY}
       - AZURE_OPENAI_ENDPOINT=${AZURE_OPENAI_ENDPOINT}
-      - AZURE_OPENAI_CHAT_DEPLOYMENT=${AZURE_OPENAI_CHAT_DEPLOYMENT}
+      - AZURE_OPENAI_CHAT_DEPLOYMENT_SMART=${AZURE_OPENAI_CHAT_DEPLOYMENT_SMART}
+      - AZURE_OPENAI_CHAT_DEPLOYMENT_FAST=${AZURE_OPENAI_CHAT_DEPLOYMENT_FAST}
       - AZURE_OPENAI_EMBEDDING_DEPLOYMENT=${AZURE_OPENAI_EMBEDDING_DEPLOYMENT}
 
       # Azure AI Search Configuration
@@ -26,6 +27,12 @@ services:
 
       # Azure Table Storage Configuration
       - AZURE_METADATA_TABLE_NAME=${AZURE_METADATA_TABLE_NAME}
+
+      # Azure Cosmos DB Gremlin (Graph) -- optional
+      - COSMOS_GREMLIN_ENDPOINT=${COSMOS_GREMLIN_ENDPOINT:-}
+      - COSMOS_GREMLIN_KEY=${COSMOS_GREMLIN_KEY:-}
+      - COSMOS_GREMLIN_DATABASE=${COSMOS_GREMLIN_DATABASE:-sikich-graph-db}
+      - COSMOS_GREMLIN_GRAPH=${COSMOS_GREMLIN_GRAPH:-documents}
 
       # Optional: Logging configuration
       - SIKICH_LOG_LEVEL=${SIKICH_LOG_LEVEL:-INFO}
