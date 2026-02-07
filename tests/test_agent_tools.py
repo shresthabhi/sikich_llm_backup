@@ -2,7 +2,7 @@
 
 import pytest
 import json
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock
 from langchain_core.documents import Document
 
 
@@ -19,7 +19,7 @@ def test_set_and_get_orchestrator():
 
 def test_get_orchestrator_without_setting_raises_error():
     """Test get_orchestrator raises RuntimeError if not set"""
-    from core.agent.tools import get_orchestrator, _orchestrator
+    from core.agent.tools import get_orchestrator
 
     # Reset orchestrator to None
     import core.agent.tools
@@ -51,7 +51,7 @@ def test_search_documents_basic(mock_orchestrator):
     mock_orchestrator.vector_store.similarity_search.return_value = mock_docs
     mock_orchestrator.get_document_view_url.return_value = "https://test.blob.url"
 
-    result = search_documents("Azure RAG system", k=2)
+    result = search_documents.func("Azure RAG system", k=2)
 
     assert result['count'] == 2
     assert result['query'] == "Azure RAG system"
@@ -79,7 +79,7 @@ def test_search_documents_with_file_filter(mock_orchestrator):
     ]
     mock_orchestrator.vector_store.similarity_search.return_value = mock_docs
 
-    result = search_documents("test query", k=5, file_filter="target")
+    result = search_documents.func("test query", k=5, file_filter="target")
 
     # Should only return the file matching the filter
     assert result['count'] == 1
@@ -93,7 +93,7 @@ def test_search_documents_no_results(mock_orchestrator):
     set_orchestrator(mock_orchestrator)
     mock_orchestrator.vector_store.similarity_search.return_value = []
 
-    result = search_documents("nonexistent query")
+    result = search_documents.func("nonexistent query")
 
     assert result['count'] == 0
     assert result['results'] == []
@@ -125,7 +125,7 @@ def test_list_files_no_filter(mock_orchestrator):
     ]
     mock_orchestrator.list_files.return_value = mock_files
 
-    result = list_files()
+    result = list_files.func()
 
     assert result['total_count'] == 2
     assert len(result['files']) == 2
@@ -140,7 +140,7 @@ def test_list_files_with_tags(mock_orchestrator):
     set_orchestrator(mock_orchestrator)
     mock_orchestrator.list_files.return_value = []
 
-    result = list_files(tags=['important', 'sow'])
+    result = list_files.func(tags=['important', 'sow'])
 
     assert result['filter_tags'] == ['important', 'sow']
     mock_orchestrator.list_files.assert_called_once_with(tags=['important', 'sow'])
@@ -168,7 +168,7 @@ def test_get_file_info_by_filename(mock_orchestrator):
     mock_orchestrator.list_files.return_value = mock_files
     mock_orchestrator.get_document_view_url.return_value = "https://test.url"
 
-    result = get_file_info(filename="target")
+    result = get_file_info.func(filename="target")
 
     assert result['filename'] == 'target_doc.pdf'
     assert result['chunk_count'] == 3
@@ -195,7 +195,7 @@ def test_get_file_info_by_hash(mock_orchestrator):
     ]
     mock_orchestrator.list_files.return_value = mock_files
 
-    result = get_file_info(file_hash="specific-hash-123")
+    result = get_file_info.func(file_hash="specific-hash-123")
 
     assert result['filename'] == 'doc.pdf'
     assert result['file_hash'] == 'specific-hash-123'
@@ -208,7 +208,7 @@ def test_get_file_info_no_params():
     mock_orch = MagicMock()
     set_orchestrator(mock_orch)
 
-    result = get_file_info()
+    result = get_file_info.func()
 
     assert 'error' in result
     assert 'Must provide either filename or file_hash' in result['error']
@@ -221,7 +221,7 @@ def test_get_file_info_not_found(mock_orchestrator):
     set_orchestrator(mock_orchestrator)
     mock_orchestrator.list_files.return_value = []
 
-    result = get_file_info(filename="nonexistent.pdf")
+    result = get_file_info.func(filename="nonexistent.pdf")
 
     assert 'error' in result
     assert 'File not found' in result['error']
@@ -245,7 +245,7 @@ def test_compare_documents(mock_orchestrator):
     ]
     mock_orchestrator.vector_store.similarity_search.return_value = mock_docs
 
-    result = compare_documents("revenue", file_names=["file1.pdf", "file2.pdf"])
+    result = compare_documents.func("revenue", file_names=["file1.pdf", "file2.pdf"])
 
     assert result['query'] == "revenue"
     assert result['files_compared'] == ["file1.pdf", "file2.pdf"]
@@ -278,7 +278,7 @@ def test_summarize_document_brief(mock_orchestrator):
     mock_response.content = "This is a brief summary of the document."
     mock_orchestrator.llm.invoke.return_value = mock_response
 
-    result = summarize_document("test.pdf", summary_type="brief")
+    result = summarize_document.func("test.pdf", summary_type="brief")
 
     assert result['filename'] == 'test.pdf'
     assert result['summary_type'] == 'brief'
@@ -293,7 +293,7 @@ def test_summarize_document_file_not_found(mock_orchestrator):
     set_orchestrator(mock_orchestrator)
     mock_orchestrator.list_files.return_value = []
 
-    result = summarize_document("nonexistent.pdf")
+    result = summarize_document.func("nonexistent.pdf")
 
     assert 'error' in result
     assert 'File not found' in result['error']
@@ -313,10 +313,9 @@ def test_list_templates(mock_orchestrator):
         }
     ]
     mock_orchestrator.template_manager = MagicMock()
-    mock_orchestrator.template_manager.list_templates.return_value = mock_templates
-
-    result = list_templates()
-
+            mock_orchestrator.template_manager.list_templates.return_value = mock_templates
+    
+            result = list_templates.func()
     assert result['count'] == 1
     assert result['templates'] == mock_templates
 
@@ -328,7 +327,7 @@ def test_list_templates_not_initialized(mock_orchestrator):
     set_orchestrator(mock_orchestrator)
     mock_orchestrator.template_manager = None
 
-    result = list_templates()
+    result = list_templates.func()
 
     assert 'error' in result
     assert 'Template system not initialized' in result['error']
@@ -351,7 +350,7 @@ def test_generate_document_success(mock_orchestrator):
     mock_orchestrator.store_generated_document_metadata = MagicMock()
 
     variables = {'client_name': 'Test Corp', 'service': 'Consulting'}
-    result = generate_document("sow_v1", variables, output_format="docx")
+    result = generate_document.func("sow_v1", variables, output_format="docx")
 
     assert result['success'] is True
     assert result['file_hash'] == 'generated123'
@@ -365,7 +364,7 @@ def test_generate_document_not_initialized(mock_orchestrator):
     set_orchestrator(mock_orchestrator)
     mock_orchestrator.document_generator = None
 
-    result = generate_document("sow_v1", {'client_name': 'Test'})
+    result = generate_document.func("sow_v1", {'client_name': 'Test'})
 
     assert 'error' in result
     assert 'Document generation system not initialized' in result['error']
@@ -403,7 +402,7 @@ def test_extract_sow_variables_success(mock_orchestrator):
     mock_response.content = json.dumps(extracted_data)
     mock_orchestrator.llm.invoke.return_value = mock_response
 
-    result = extract_sow_variables("reference_sow.pdf")
+    result = extract_sow_variables.func("reference_sow.pdf")
 
     assert result['filename'] == 'reference_sow.pdf'
     assert 'extracted_variables' in result
@@ -417,7 +416,7 @@ def test_extract_sow_variables_file_not_found(mock_orchestrator):
     set_orchestrator(mock_orchestrator)
     mock_orchestrator.list_files.return_value = []
 
-    result = extract_sow_variables("nonexistent.pdf")
+    result = extract_sow_variables.func("nonexistent.pdf")
 
     assert 'error' in result
     assert 'File not found' in result['error']
@@ -443,7 +442,7 @@ def test_extract_sow_variables_json_parsing_error(mock_orchestrator):
     mock_response.content = "Not valid JSON at all"
     mock_orchestrator.llm.invoke.return_value = mock_response
 
-    result = extract_sow_variables("sow.pdf")
+    result = extract_sow_variables.func("sow.pdf")
 
     # Should handle gracefully with raw_extraction
     assert 'extracted_variables' in result
@@ -476,9 +475,7 @@ def test_all_tools_list_contains_expected_tools():
 def test_pydantic_schemas_have_descriptions():
     """Test all Pydantic input schemas have field descriptions"""
     from core.agent.tools import (
-        SearchDocsInput, ListFilesInput, GetFileInfoInput,
-        CompareDocsInput, SummarizeDocInput, GenerateDocumentInput,
-        ExtractSOWVariablesInput
+        SearchDocsInput
     )
 
     # Check SearchDocsInput
