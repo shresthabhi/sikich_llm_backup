@@ -20,13 +20,13 @@ This project includes a comprehensive suite of visual documentation to aid in un
 
 | Diagram | Description | Link |
 | :--- | :--- | :--- |
-| 🏛️ **System Architecture** | A high-level C4-style view of the entire system. | **[View Diagram](./docs/image_documentation/architecture/system_architecture.md)** |
-| 💬 **Chat Flow** | Sequence diagram for the primary user query workflow. | **[View Diagram](./docs/image_documentation/use-cases/chat_flow.md)** |
-| 📤 **File Upload Flow** | Sequence diagram for the document ingestion process. | **[View Diagram](./docs/image_documentation/use-cases/file_upload_flow.md)** |
-| 核心 **Core Layer** | Business logic, services, and repositories. | **[View Module](./docs/image_documentation/core/directory_map.md)** |
-| 🔌 **API Layer** | FastAPI routers, schemas, and dependencies. | **[View Module](./docs/image_documentation/api/directory_map.md)** |
-| 🖥️ **Frontend Layer** | React components, hooks, and stores. | **[View Module](./docs/image_documentation/frontend/directory_map.md)** |
-| 🚀 **Deployment Layer** | Docker and Azure deployment assets. | **[View Module](./docs/image_documentation/deployment/directory_map.md)** |
+| **System Architecture** | A high-level C4-style view of the entire system. | **[View Diagram](./docs/image_documentation/architecture/system_architecture.md)** |
+| **Chat Flow** | Sequence diagram for the primary user query workflow. | **[View Diagram](./docs/image_documentation/use-cases/chat_flow.md)** |
+| **File Upload Flow** | Sequence diagram for the document ingestion process. | **[View Diagram](./docs/image_documentation/use-cases/file_upload_flow.md)** |
+| **Core Layer** | Business logic, services, and repositories. | **[View Module](./docs/image_documentation/core/directory_map.md)** |
+| **API Layer** | FastAPI routers, schemas, and dependencies. | **[View Module](./docs/image_documentation/api/directory_map.md)** |
+| **Frontend Layer** | React components, hooks, and stores. | **[View Module](./docs/image_documentation/frontend/directory_map.md)** |
+| **Deployment Layer** | Docker and Azure deployment assets. | **[View Module](./docs/image_documentation/deployment/directory_map.md)** |
 
 ---
 
@@ -60,9 +60,3 @@ docs/image_documentation/
 ```
 
 ---
-
-### How to Use This Documentation
-
--   **Mermaid Diagrams**: Most of the diagrams are rendered using Mermaid.js. GitHub natively supports rendering these diagrams.
--   **High-Density Diagrams**: Some diagrams are dense. For better viewing, you can zoom in. Most modern browsers support zooming in on images or parts of a page.
--   **Navigation**: All documents contain navigation links at the top and bottom to easily move between the high-level overviews and the detailed diagrams.
