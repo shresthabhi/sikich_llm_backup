@@ -69,6 +69,17 @@ class ExtractSOWVariablesInput(BaseModel):
     filename: str = Field(description="The filename of the reference SOW document to extract variables from")
 
 
+class GetPrecomputedSummaryInput(BaseModel):
+    """Input schema for get_precomputed_summary tool"""
+    file_hash: Optional[str] = Field(default=None, description="The file hash to look up")
+    filename: Optional[str] = Field(default=None, description="The filename to look up (alternative to file_hash)")
+
+
+class RunGraphQueryInput(BaseModel):
+    """Input schema for run_graph_query tool"""
+    gremlin_query: str = Field(description="A Gremlin traversal query to execute against the knowledge graph (e.g., \"g.V().hasLabel('Client').valueMap(true)\")")
+
+
 # =============================================================================
 # Tool Registry (populated by orchestrator at runtime)
 # =============================================================================
@@ -205,6 +216,10 @@ def get_file_info(filename: Optional[str] = None, file_hash: Optional[str] = Non
         'file_hash': target_file.get('file_hash', ''),
         'blob_name': target_file.get('blob_name', ''),
         'status': target_file.get('status', 'Unknown'),
+        'client_name': target_file.get('client_name', ''),
+        'short_summary': target_file.get('short_summary', ''),
+        'long_summary': target_file.get('long_summary', ''),
+        'extracted_entities': target_file.get('extracted_entities', {}),
         'view_url': view_url
     }
 
@@ -542,6 +557,82 @@ Return ONLY the JSON object, no explanation or markdown formatting."""
     }
 
 
+@tool(args_schema=GetPrecomputedSummaryInput)
+def get_precomputed_summary(file_hash: Optional[str] = None, filename: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Retrieve the precomputed summary and extracted entities for a document.
+
+    This is much faster than summarize_document because it reads cached metadata
+    instead of re-querying chunks and calling the LLM. Use this when the user
+    asks for a quick overview or "what is this document about?".
+
+    Specify either file_hash or filename.
+    """
+    orchestrator = get_orchestrator()
+
+    if not file_hash and not filename:
+        return {'error': 'Must provide either file_hash or filename'}
+
+    # Resolve to metadata dict
+    all_files = orchestrator.list_files()
+    target = None
+    for f in all_files:
+        if file_hash and f.get('file_hash') == file_hash:
+            target = f
+            break
+        if filename and filename.lower() in f.get('original_filename', '').lower():
+            target = f
+            break
+
+    if not target:
+        return {'error': f'File not found: {filename or file_hash}'}
+
+    return {
+        'filename': target.get('original_filename', ''),
+        'file_hash': target.get('file_hash', ''),
+        'client_name': target.get('client_name', ''),
+        'short_summary': target.get('short_summary', ''),
+        'long_summary': target.get('long_summary', ''),
+        'extracted_entities': target.get('extracted_entities', {}),
+        'processing_versions': target.get('processing_versions', {}),
+    }
+
+
+@tool(args_schema=RunGraphQueryInput)
+def run_graph_query(gremlin_query: str) -> Dict[str, Any]:
+    """
+    Execute a Gremlin traversal against the knowledge graph (Azure Cosmos DB).
+
+    Use this tool for relationship-based questions such as:
+    - "What clients do we have?" -> g.V().hasLabel('Client').valueMap(true)
+    - "What documents belong to client X?" -> g.V('client_x').outE('HAS_DOCUMENT').inV().valueMap(true)
+    - "What technologies does document Y use?" -> g.V('doc_hash').outE('USES_TECHNOLOGY').inV().valueMap(true)
+
+    Returns raw graph query results as JSON.
+    """
+    import json as _json
+
+    orchestrator = get_orchestrator()
+
+    if not hasattr(orchestrator, 'graph_repo') or orchestrator.graph_repo is None:
+        return {'error': 'Graph database is not configured. Set COSMOS_GREMLIN_ENDPOINT and COSMOS_GREMLIN_KEY.'}
+
+    try:
+        results = orchestrator.graph_repo.run_gremlin_query(gremlin_query)
+        # Convert results to JSON-safe format
+        serialisable = _json.loads(_json.dumps(results, default=str))
+        return {
+            'query': gremlin_query,
+            'results': serialisable,
+            'count': len(results),
+        }
+    except Exception as e:
+        return {
+            'error': f'Graph query failed: {str(e)}',
+            'query': gremlin_query,
+        }
+
+
 # List of all tools for the agent
 ALL_TOOLS = [
     search_documents,
@@ -551,5 +642,7 @@ ALL_TOOLS = [
     summarize_document,
     list_templates,
     generate_document,
-    extract_sow_variables,  # NEW - for extracting variables from reference SOWs
+    extract_sow_variables,
+    get_precomputed_summary,
+    run_graph_query,
 ]
