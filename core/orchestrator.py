@@ -1,34 +1,28 @@
 """
 Enhanced Azure RAG Orchestrator (Refactored)
-
-This orchestrator now acts as a FACADE that delegates to specialized services.
-All business logic is encapsulated in the service layer.
-
-Migration note: This is the new modular architecture. The old monolithic
-orchestrator.py will be replaced after testing.
 """
 
 from typing import Any, List, Dict, Tuple, Optional
 from azure.storage.blob import BlobServiceClient
-from langchain_openai import AzureOpenAIEmbeddings, AzureChatOpenAI
 from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # Configuration and repositories
 from .config import Settings
+from .llm import LLMProvider
 from .repositories import (
     AzureTableMetadataRepository,
-    AzureBlobRepository
+    AzureBlobRepository,
+    GraphRepository,
 )
-
 # Services
 from .services import (
     IngestService,
     QueryService,
     FileService,
-    DocumentService
+    DocumentService,
+    ReprocessingService
 )
-
 # Utilities
 from .repositories.metadata_manager import FileMetadataManager
 from .processing.file_processor import MultiFormatProcessor
@@ -39,49 +33,26 @@ from .utils.logger import setup_logger
 class EnhancedAzureRAGOrchestrator:
     """
     Main orchestrator for RAG operations.
-
-    This class now acts as a FACADE that:
-    1. Initializes all dependencies (Azure services, repositories, services)
-    2. Provides a stable public API that delegates to services
-    3. Maintains backward compatibility with existing callers (app.py, agent tools)
-
-    The actual business logic lives in the service layer under core/services/.
     """
 
     def __init__(self):
         """Initialize all Azure services, repositories, and business services"""
-
-        # Initialize logger
         self.logger = setup_logger("orchestrator")
-        self.logger.info("Initializing EnhancedAzureRAGOrchestrator (Refactored)")
+        self.logger.info("Initializing EnhancedAzureRAGOrchestrator")
 
-        # Load centralized configuration
         self.settings = Settings()
         self.logger.info("Configuration loaded and validated")
 
-        # Initialize Azure OpenAI Embeddings
-        self.embeddings = AzureOpenAIEmbeddings(
-            azure_deployment=self.settings.azure_openai_embedding_deployment,
-            azure_endpoint=self.settings.azure_openai_endpoint,
-            api_key=self.settings.azure_openai_api_key,
-            openai_api_version=self.settings.azure_openai_api_version
-        )
+        # Initialize the centralized LLM provider
+        self.llm_provider = LLMProvider(self.settings)
+        self.logger.info("LLM Provider initialized with smart, fast, and embedding models.")
 
         # Initialize Azure AI Search (Vector Store)
         self.vector_store = AzureSearch(
             azure_search_endpoint=self.settings.azure_search_endpoint,
             azure_search_key=self.settings.azure_search_key,
             index_name=self.settings.azure_search_index_name,
-            embedding_function=self.embeddings.embed_query,
-        )
-
-        # Initialize LLM
-        self.llm = AzureChatOpenAI(
-            azure_deployment=self.settings.azure_openai_chat_deployment,
-            api_version=self.settings.azure_openai_api_version,
-            azure_endpoint=self.settings.azure_openai_endpoint,
-            api_key=self.settings.azure_openai_api_key,
-            temperature=self.settings.llm_temperature
+            embedding_function=self.llm_provider.get_embedding_model().embed_query,
         )
 
         # Initialize text splitter
@@ -96,7 +67,7 @@ class EnhancedAzureRAGOrchestrator:
         )
         self.container_name = self.settings.azure_storage_container
 
-        # Initialize legacy managers (for backward compatibility)
+        # Initialize legacy managers and utilities
         self.metadata_manager = FileMetadataManager(
             connection_string=self.settings.azure_storage_connection_string,
             table_name=self.settings.azure_metadata_table_name
@@ -104,7 +75,7 @@ class EnhancedAzureRAGOrchestrator:
         self.file_processor = MultiFormatProcessor()
         self.dedup_service = DeduplicationService(self.metadata_manager)
 
-        # Initialize repositories (new architecture)
+        # Initialize repositories
         self.metadata_repo = AzureTableMetadataRepository(
             connection_string=self.settings.azure_storage_connection_string,
             table_name=self.settings.azure_metadata_table_name
@@ -114,32 +85,53 @@ class EnhancedAzureRAGOrchestrator:
             container_name=self.container_name
         )
 
-        # Initialize services (new architecture)
+        # Initialize optional Graph repository (Cosmos DB Gremlin)
+        self.graph_repo = None
+        if self.settings.graph_enabled:
+            try:
+                self.graph_repo = GraphRepository(
+                    endpoint=self.settings.cosmos_gremlin_endpoint,
+                    key=self.settings.cosmos_gremlin_key,
+                    database=self.settings.cosmos_gremlin_database,
+                    graph=self.settings.cosmos_gremlin_graph,
+                )
+                self.logger.info("Graph repository (Cosmos DB Gremlin) initialized")
+            except Exception as e:
+                self.logger.warning(f"Failed to initialize graph repository: {e}")
+                self.graph_repo = None
+
+        # Initialize services with dependency injection
         self.ingest_service = IngestService(
             metadata_repo=self.metadata_repo,
             blob_repo=self.blob_repo,
             vector_store=self.vector_store,
             text_splitter=self.text_splitter,
             file_processor=self.file_processor,
-            dedup_service=self.dedup_service
+            dedup_service=self.dedup_service,
+            llm_provider=self.llm_provider,
+            graph_repo=self.graph_repo,
         )
 
         self.query_service = QueryService(
             vector_store=self.vector_store,
-            llm=self.llm,
+            llm_provider=self.llm_provider,
             metadata_repo=self.metadata_repo,
             blob_repo=self.blob_repo
         )
-        # Set orchestrator reference for agent initialization
         self.query_service.set_orchestrator(self)
 
         self.file_service = FileService(
             metadata_repo=self.metadata_repo,
             blob_repo=self.blob_repo,
-            vector_store=self.vector_store
+            vector_store=self.vector_store,
+            graph_repo=self.graph_repo,
+        )
+        
+        self.reprocessing_service = ReprocessingService(
+            metadata_repo=self.metadata_repo,
+            ingest_service=self.ingest_service
         )
 
-        # Initialize document generation system
         try:
             from .document_generation.template_manager import TemplateManager
             from .document_generation.document_generator import DocumentGenerator
@@ -149,15 +141,12 @@ class EnhancedAzureRAGOrchestrator:
                 blob_service_client=self.blob_service,
                 template_manager=self.template_manager
             )
-
             self.document_service = DocumentService(
                 metadata_repo=self.metadata_repo,
                 template_manager=self.template_manager,
                 document_generator=self.document_generator
             )
-
             self.logger.info("Document generation system initialized")
-
         except Exception as e:
             self.logger.error(f"Failed to initialize document generation: {e}")
             self.template_manager = None
@@ -169,6 +158,8 @@ class EnhancedAzureRAGOrchestrator:
             )
 
         self.logger.info("EnhancedAzureRAGOrchestrator initialization complete")
+
+    # ... (rest of the class methods remain the same)
 
     # =========================================================================
     # PUBLIC API - Facade methods that delegate to services
