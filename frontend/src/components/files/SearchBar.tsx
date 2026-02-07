@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 interface SearchBarProps {
   value: string;
@@ -7,11 +7,14 @@ interface SearchBarProps {
 
 export default function SearchBar({ value, onChange }: SearchBarProps) {
   const [local, setLocal] = useState(value);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
+  // Debounce: only depends on `local`, not the onChange identity
   useEffect(() => {
-    const id = setTimeout(() => onChange(local), 300);
+    const id = setTimeout(() => onChangeRef.current(local), 300);
     return () => clearTimeout(id);
-  }, [local, onChange]);
+  }, [local]);
 
   useEffect(() => {
     setLocal(value);
