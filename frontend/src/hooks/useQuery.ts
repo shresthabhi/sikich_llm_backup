@@ -1,13 +1,21 @@
 import { useMutation } from "@tanstack/react-query";
-import { postQuery, postAgentQuery } from "@/api/query";
+import { streamQuery } from "@/api/query";
 import { useChatStore } from "@/stores/chatStore";
-import type { QueryRequest, QueryResult } from "@/types/api";
+import type { QueryRequest } from "@/types/api";
 
 export function useAsk() {
-  const { agentMode, addUserMessage, addAssistantMessage, setLoading, messages } =
-    useChatStore();
+  const {
+    agentMode,
+    addUserMessage,
+    addAssistantMessage,
+    startStreamingMessage,
+    appendToken,
+    finalizeStream,
+    setLoading,
+    messages,
+  } = useChatStore();
 
-  const mutation = useMutation<QueryResult, Error, string>({
+  const mutation = useMutation<void, Error, string>({
     mutationFn: async (question: string) => {
       const chatHistory = messages
         .slice(-10)
@@ -18,17 +26,24 @@ export function useAsk() {
         chat_history: chatHistory,
       };
 
-      return agentMode ? postAgentQuery(req) : postQuery(req);
+      const msgId = startStreamingMessage();
+
+      try {
+        await streamQuery(
+          req,
+          agentMode,
+          (token) => appendToken(msgId, token),
+          (sources) => finalizeStream(msgId, sources),
+          (err) => appendToken(msgId, `\n\nError: ${err}`),
+        );
+      } catch (err) {
+        // If streaming fails entirely, show error in the message
+        appendToken(msgId, `Error: ${err instanceof Error ? err.message : String(err)}`);
+      }
     },
     onMutate: (question) => {
       addUserMessage(question);
       setLoading(true);
-    },
-    onSuccess: (data) => {
-      addAssistantMessage(data.answer, data.sources);
-    },
-    onError: (err) => {
-      addAssistantMessage(`Error: ${err.message}`);
     },
     onSettled: () => {
       setLoading(false);
