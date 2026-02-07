@@ -16,4 +16,6 @@ doubts.txt
 .ruff_cache
 .pytest_cache
 
-/docs/
+GEMINI.md
+
+/abhinav-docs/
