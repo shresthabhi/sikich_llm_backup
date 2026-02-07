@@ -4,8 +4,7 @@ import pytest
 import logging
 import os
 import tempfile
-import shutil
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 
 def test_setup_logger_creates_logger():
@@ -69,7 +68,6 @@ def test_setup_logger_avoids_duplicate_handlers():
 def test_setup_logger_creates_log_directory():
     """Test logger creates logs directory if it doesn't exist"""
     from core.utils.logger import setup_logger
-    import os
 
     # Create a temporary directory for testing
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -80,7 +78,7 @@ def test_setup_logger_creates_log_directory():
             # Make it point to our temp directory
             mock_dirname.return_value = tmpdir
 
-            logger = setup_logger("test_log_dir")
+            setup_logger("test_log_dir")
 
             # Directory should be created
             assert os.path.exists(log_dir)
@@ -89,7 +87,6 @@ def test_setup_logger_creates_log_directory():
 def test_setup_logger_has_file_and_console_handlers():
     """Test logger has both file and console handlers"""
     from core.utils.logger import setup_logger
-    from logging.handlers import RotatingFileHandler
 
     logger = setup_logger("test_handlers")
 
