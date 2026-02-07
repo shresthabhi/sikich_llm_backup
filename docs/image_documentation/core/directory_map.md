@@ -75,7 +75,8 @@ graph TD
     end
     end
     
-    style core fill:#ffe8d1,stroke:#333,stroke-width:2px```
+    style core fill:#ffe8d1,stroke:#333,stroke-width:2px
+```
 
 ### Functional Descriptions
 

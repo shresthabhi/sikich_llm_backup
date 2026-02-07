@@ -13,20 +13,16 @@ sequenceDiagram
     participant Ingest as Core Logic (IngestService)
     participant MetaDB as Azure Table Storage
     participant LLM as Azure OpenAI
-    
-    style API fill:#d1ffd6,stroke:#333
-    style Core fill:#ffe8d1,stroke:#333
-    style Ingest fill:#ffe8d1,stroke:#333,stroke-dasharray: 5 5
 
-    Admin->>+API: POST /api/reprocess <br> {process: "summarization", version: "v2"}
+    Admin->>+API: POST /api/reprocess <br/> {process: "summarization", version: "v2"}
 
     API->>+Core: submit_reprocessing_job(...)
 
-    Core->>+MetaDB: 1. Find documents without version 'v2' for 'summarization'
+    Core->>+MetaDB: 1. Find documents without version "v2" for "summarization"
     MetaDB-->>-Core: Returns list of metadata for files to process
 
     loop For each document
-        Core->>+Ingest: 2. Call internal enrichment method <br> _generate_and_save_summary(meta, "v2")
+        Core->>+Ingest: 2. Call internal enrichment method <br/> _generate_and_save_summary(meta, "v2")
         
         Ingest->>Ingest: 2a. Retrieve chunks for file (from Vector DB or Blob)
         Ingest->>+LLM: 2b. Call LLM with new prompt/model for summary
@@ -40,6 +36,7 @@ sequenceDiagram
     
     Core-->>-API: Return job report {succeeded: [...], failed: [...]}
     API-->>-Admin: 200 OK with JSON report
+
 ```
 
 ### Workflow Description

@@ -14,10 +14,6 @@ sequenceDiagram
     participant LLM as Azure OpenAI
     participant VS as Azure AI Search (Vector Store)
 
-    style FE fill:#d1e8ff,stroke:#333
-    style API fill:#d1ffd6,stroke:#333
-    style Core fill:#ffe8d1,stroke:#333
-
     User->>+FE: Enters a question and sends
     FE->>FE: Adds user message to chat history
     FE->>+API: POST /api/query/{agent}/stream (SSE Request)
@@ -28,12 +24,11 @@ sequenceDiagram
     VS-->>Core: Returns relevant document chunks
     
     Core->>+LLM: 2. Ask question with context from documents
-    
     LLM-->>-Core: 3. Streams back response (tokens)
     
     loop For each token
-        Core-->>-API: yield token
-        API-->>-FE: data: {"token": "..."}
+        Core-->>API: yield token
+        API-->>FE: data: {"token": "..."}
         FE->>FE: Appends token to current message
     end
 

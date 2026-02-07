@@ -15,10 +15,6 @@ sequenceDiagram
     participant Blob as Azure Blob Storage
     participant VDB as Azure AI Search (Vector Store)
 
-    style FE fill:#d1e8ff,stroke:#333
-    style API fill:#d1ffd6,stroke:#333
-    style Core fill:#ffe8d1,stroke:#333
-
     User->>+FE: Selects/drops file(s) and clicks "Upload"
     FE->>+API: POST /api/documents/upload (multipart/form-data)
     
@@ -50,6 +46,7 @@ sequenceDiagram
     Core-->>-API: Return result {processed: 1, ...}
     API-->>-FE: 200 OK with JSON payload
     FE-->>-User: Display "Upload Complete" notification
+
 ```
 
 ### Workflow Description
