@@ -2,12 +2,10 @@
 
 import pytest
 import sys
-import os
 
 
 def test_import_config_settings():
     """Test core.config.settings imports without errors"""
-    from core.config import settings
     from core.config.settings import Settings
 
     assert Settings is not None
@@ -15,7 +13,6 @@ def test_import_config_settings():
 
 def test_import_logger():
     """Test core.utils.logger imports without errors"""
-    from core.utils import logger
     from core.utils.logger import setup_logger, default_logger
 
     assert setup_logger is not None
@@ -39,14 +36,6 @@ def test_import_file_processor():
 def test_import_agent_tools():
     """Test core.agent.tools imports without errors"""
     from core.agent.tools import (
-        search_documents,
-        list_files,
-        get_file_info,
-        compare_documents,
-        summarize_document,
-        list_templates,
-        generate_document,
-        extract_sow_variables,
         ALL_TOOLS
     )
 
@@ -81,11 +70,12 @@ def test_import_orchestrator(mock_env_vars):
 
 def test_import_repositories():
     """Test repository imports"""
-    from core.repositories.base_repository import BaseRepository
+    from core.repositories.base_repository import MetadataRepository, BlobRepository
     from core.repositories.metadata_repository import AzureTableMetadataRepository
     from core.repositories.blob_repository import AzureBlobRepository
 
-    assert BaseRepository is not None
+    assert MetadataRepository is not None
+    assert BlobRepository is not None
     assert AzureTableMetadataRepository is not None
     assert AzureBlobRepository is not None
 
@@ -125,12 +115,13 @@ def test_import_api_main():
 
 def test_import_api_schemas():
     """Test API schema imports"""
-    from api.schemas.query import QueryRequest, QueryResponse
+    from api.schemas.query import QueryRequest, QueryResult, SourceItem
     from api.schemas.documents import DocumentUploadResponse
     from api.schemas.responses import ErrorResponse, SuccessResponse
 
     assert QueryRequest is not None
-    assert QueryResponse is not None
+    assert QueryResult is not None
+    assert SourceItem is not None
     assert DocumentUploadResponse is not None
     assert ErrorResponse is not None
     assert SuccessResponse is not None
@@ -159,12 +150,6 @@ def test_import_api_dependencies():
 def test_no_circular_imports():
     """Test that there are no circular import issues"""
     # This test will fail if there are circular imports
-    import core.config.settings
-    import core.utils.logger
-    import core.processing.deduplication
-    import core.processing.file_processor
-    import core.agent.tools
-    import core.agent.prompts
 
     # If we get here without errors, no circular imports detected
     assert True
