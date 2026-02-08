@@ -70,5 +70,4 @@ style AzureCloudServices fill:#e0f2f7,stroke:#333,stroke-width:2px;
 | **Azure Services** | - | External PaaS services that provide the persistence and AI capabilities for the system. |
 
 ```
-***
-[< Back to Documentation Hub](../documentation_guide.md)
+

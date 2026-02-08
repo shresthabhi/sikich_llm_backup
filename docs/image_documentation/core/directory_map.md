@@ -78,6 +78,27 @@ graph TD
     style core fill:#ffe8d1,stroke:#333,stroke-width:2px
 ```
 
+### Deep Dive & Logic Flows
+
+- **[Internal Dependency Graph](./internal_dependencies.md)**: See how all the modules in the `core` layer connect to each other.
+- **Sub-folder Analysis**:
+    - [Agent](./deep_dive_agent.md)
+    - [Config](./deep_dive_config.md)
+    - [Document Generation](./deep_dive_document_generation.md)
+    - [LLM](./deep_dive_llm.md)
+    - [Models](./deep_dive_models.md)
+    - [Processing](./deep_dive_processing.md)
+    - [Repositories](./deep_dive_repositories.md)
+    - [Services](./deep_dive_services.md)
+    - [Utils](./deep_dive_utils.md)
+- **Key Class Diagrams**:
+    - [EnhancedAzureRAGOrchestrator](./logic_orchestrator.md)
+    - [IngestService](./logic_ingest_service.md)
+    - [QueryService](./logic_query_service.md)
+    - [FileService](./logic_file_service.md)
+    - [LLMProvider](./logic_llm_provider.md)
+    - [RAGAgent](./logic_rag_agent.md)
+
 ### Functional Descriptions
 
 | Path | Item | Description |
@@ -117,27 +138,6 @@ graph TD
 | `core/utils/` | logger.py | Sets up and configures the application-wide logger. |
 
 ---
-
-### Deep Dive & Logic Flows
-
-- **[Internal Dependency Graph](./internal_dependencies.md)**: See how all the modules in the `core` layer connect to each other.
-- **Sub-folder Analysis**:
-    - [Agent](./deep_dive_agent.md)
-    - [Config](./deep_dive_config.md)
-    - [Document Generation](./deep_dive_document_generation.md)
-    - [LLM](./deep_dive_llm.md)
-    - [Models](./deep_dive_models.md)
-    - [Processing](./deep_dive_processing.md)
-    - [Repositories](./deep_dive_repositories.md)
-    - [Services](./deep_dive_services.md)
-    - [Utils](./deep_dive_utils.md)
-- **Key Class Diagrams**:
-    - [EnhancedAzureRAGOrchestrator](./logic_orchestrator.md)
-    - [IngestService](./logic_ingest_service.md)
-    - [QueryService](./logic_query_service.md)
-    - [FileService](./logic_file_service.md)
-    - [LLMProvider](./logic_llm_provider.md)
-    - [RAGAgent](./logic_rag_agent.md)
 
 ***
 [< Back to Documentation Hub](../../documentation_guide.md) | [< Back to Core Overview](./directory_map.md)
