@@ -68,6 +68,3 @@ style AzureCloudServices fill:#e0f2f7,stroke:#333,stroke-width:2px;
 | **Orchestrator & Services** | `Core` | The heart of the application. This layer contains all the business logic, including the RAG pipeline, agentic workflows, document processing, and services for interacting with Azure. |
 | **Docker Container** | `Deployment` | The runtime environment for the application. The FastAPI backend and Core logic are packaged into a Docker image for consistent and scalable deployment. |
 | **Azure Services** | - | External PaaS services that provide the persistence and AI capabilities for the system. |
-
-```
-
