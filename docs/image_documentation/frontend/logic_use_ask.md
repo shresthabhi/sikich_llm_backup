@@ -39,7 +39,8 @@ end;
 
 style useAskMutation fill:#d1e8ff,stroke:#333;
 style tryBlock fill:#e8ffe8,stroke:#333;
-style catchBlock fill:#ffe8e8,stroke:#333;```
+style catchBlock fill:#ffe8e8,stroke:#333;
+```
 
 ### Function Description
 

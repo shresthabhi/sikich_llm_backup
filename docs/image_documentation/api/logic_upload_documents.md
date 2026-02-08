@@ -7,23 +7,24 @@ This flowchart details the logic within the `upload_documents` endpoint in `api/
 
 ```mermaid
 graph TD
-    A[Start: POST /documents/upload] --> B{Receive files and optional tags};
-    B --> C[Get Core Orchestrator];
-    C --> D{Parse tags from string to list};
-    D --> E[Initialize empty list for adapted files];
-    E --> F{Loop through each uploaded file};
-    F --> G[await file.read()];
-    G --> H[Create UploadFileAdapter with filename and content];
-    H --> I[Append adapter to list];
-    I --> F;
-    F -- "Loop finished" --> J[Call orchestrator.ingest_and_index(adapted_files, tags)];
-    J --> K{Receive result dictionary};
-    K --> L[Clean 'duplicates' list in result to make it serializable];
-    L --> M[Wrap result in standard APIResponse];
-    M --> N[End: Return 200 OK with JSON payload];
+    A[Start: POST /documents/upload] --> B[Receive files and optional tags]
+    B --> C[Get Core Orchestrator]
+    C --> D[Parse tags from string to list]
+    D --> E[Initialize empty list for adapted files]
+    E --> F{More files to process}
+    F --> G[Read file content]
+    G --> H[Create UploadFileAdapter with filename and content]
+    H --> I[Append adapter to list]
+    I --> F
+    F -- loop finished --> J[Call orchestrator ingest_and_index]
+    J --> K[Receive result dictionary]
+    K --> L[Clean duplicates list for serialization]
+    L --> M[Wrap result in standard APIResponse]
+    M --> N[End: Return 200 OK with JSON payload]
 
     style A fill:#d1ffd6,stroke:#333,stroke-width:2px
     style N fill:#d1ffd6,stroke:#333,stroke-width:2px
+
 ```
 
 ### Function Description
