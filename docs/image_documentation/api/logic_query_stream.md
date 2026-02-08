@@ -7,30 +7,30 @@ This flowchart details the logic within the `query_stream` endpoint in `api/rout
 
 ```mermaid
 graph TD
-    A[Start: POST /query/stream] --> B{Receive QueryRequest body};
-    B --> C[Get Core Orchestrator];
-    C --> D["Define event_generator() function"];
-    D --> E[Return StreamingResponse(event_generator())];
-    E --> Z[End: Response stream begins];
+    A[Start: POST /query/stream] --> B[Receive QueryRequest body]
+    B --> C[Get Core Orchestrator]
+    C --> D[Define event_generator function]
+    D --> E[Return StreamingResponse from event_generator]
+    E --> Z[End: Response stream begins]
 
-    subgraph "event_generator() Logic"
+    subgraph event_generator Logic
         direction TB
-        G[Call orchestrator.query_service.ask_stream(question)];
-        G --> H{Loop through (token, sources) tuples from service};
-        H -- "token is not None" --> I[yield 'data: {"token": ...}' event];
-        I --> H;
-        H -- "sources is not None" --> J[yield 'data: {"sources": ...}' event];
-        J --> H;
-        H -- "Loop finished" --> K[yield 'data: [DONE]' event];
+        G[Call orchestrator.query_service.ask_stream]
+        G --> H{Loop over token and sources}
+        H -- token present --> I[Yield data token event]
+        I --> H
+        H -- sources present --> J[Yield data sources event]
+        J --> H
+        H -- loop finished --> K[Yield DONE event]
     end
 
-    subgraph "Error Handling"
-        T["try...except Exception"]
-        T -- on exception --> U[yield 'data: {"error": ...}' event];
+    subgraph Error Handling
+        T[try except Exception]
+        T -- on exception --> U[Yield error event]
     end
 
-    D -.-> T;
-    T -.-> G;
+    D -.-> T
+    T -.-> G
     
 ```
 
