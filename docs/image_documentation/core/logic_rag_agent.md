@@ -47,7 +47,8 @@ class ALL_TOOLS as Tools {
 
 RAGAgent ..> AgentState : Uses as state
 RAGAgent *-- StateGraph : Builds & Owns
-RAGAgent ..> Tools : Binds to LLM```
+RAGAgent ..> Tools : Binds to LLM
+```
 
 ### Class Description
 
