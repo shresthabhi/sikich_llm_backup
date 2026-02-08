@@ -27,7 +27,8 @@ L -- No --> N;
 N --> Z["End: Success"];
 
 style A fill:#f0f0f0,stroke:#333;
-style Z fill:#f0f0f0,stroke:#333;```
+style Z fill:#f0f0f0,stroke:#333;
+```
 
 ### Logic Description
 

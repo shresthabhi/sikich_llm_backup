@@ -28,7 +28,8 @@ O --> P["CMD uvicorn ..."];
 end;
 
 style Stage1FrontendBuilder fill:#f0f0f0,stroke:#333;
-style Stage2Backend fill:#d1ffd6,stroke:#333;```
+style Stage2Backend fill:#d1ffd6,stroke:#333;
+```
 
 ### Logic Description
 
