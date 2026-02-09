@@ -7,6 +7,7 @@ Business logic stays in core/.
 import logging
 import os
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.config import API_TITLE, API_VERSION, API_DEBUG
@@ -51,12 +52,23 @@ app = FastAPI()
 app.mount("/api", api_app)
 
 
-# --- Static Files (Frontend) ---
-# This must be defined after all other routes
+# --- Frontend (SPA) ---
 static_files_dir = os.path.join(os.path.dirname(__file__), "..", "static")
 
 if os.path.exists(static_files_dir):
-    app.mount("/", StaticFiles(directory=static_files_dir, html=True), name="static")
-    logging.info(f"Serving static files from {static_files_dir}")
+    # Serve built assets (JS/CSS bundles) via StaticFiles for proper caching headers
+    assets_dir = os.path.join(static_files_dir, "assets")
+    if os.path.exists(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        """Serve static files or fall back to index.html for SPA routing."""
+        file_path = os.path.join(static_files_dir, full_path)
+        if full_path and os.path.isfile(file_path):
+            return FileResponse(file_path)
+        return FileResponse(os.path.join(static_files_dir, "index.html"))
+
+    logging.info(f"Serving frontend (SPA) from {static_files_dir}")
 else:
     logging.warning("Static files directory not found. Frontend will not be served.")
