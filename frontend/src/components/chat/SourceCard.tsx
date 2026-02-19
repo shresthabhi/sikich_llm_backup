@@ -1,7 +1,36 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { SourceItem } from "@/types/api";
 
-export default function SourceCard({ source }: { source: SourceItem }) {
+function escapeRegex(str: string) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function highlightTerms(text: string, query?: string): ReactNode {
+  if (!query) return text;
+  const terms = query.split(/\s+/).filter((t) => t.length > 3);
+  if (!terms.length) return text;
+
+  const regex = new RegExp(`(${terms.map(escapeRegex).join("|")})`, "gi");
+  const parts = text.split(regex);
+
+  return parts.map((part, i) =>
+    regex.test(part) ? (
+      <mark key={i} className="bg-yellow-200 rounded px-0.5">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
+export default function SourceCard({
+  source,
+  query,
+}: {
+  source: SourceItem;
+  query?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -29,7 +58,9 @@ export default function SourceCard({ source }: { source: SourceItem }) {
       {expanded && (
         <div className="border-t px-3 py-2 space-y-2">
           {source.snippet && (
-            <p className="text-gray-600 whitespace-pre-wrap">{source.snippet}</p>
+            <p className="text-gray-600 whitespace-pre-wrap">
+              {highlightTerms(source.snippet, query)}
+            </p>
           )}
           {source.view_url && (
             <a
