@@ -14,7 +14,7 @@ This project includes a comprehensive suite of visual documentation to aid in un
 
 **Start your exploration at the main guide:**
 
--   **[<img src="https://raw.githubusercontent.com/mermaid-js/mermaid/develop/docs/img/mermaid-icon-only.svg" width="20" height="20"> Main Documentation Hub](./docs/documentation_guide.md)**
+-   **[Main Documentation Hub](./docs/documentation_guide.md)**
 
 ### Quick Access
 
