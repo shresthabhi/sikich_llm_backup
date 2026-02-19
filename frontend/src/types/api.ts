@@ -152,6 +152,57 @@ export interface TemplatesResponse {
   count: number;
 }
 
+/* ── Upload Progress ─────────────────────────────────── */
+
+export type UploadStepId =
+  | "hash"
+  | "extract"
+  | "upload"
+  | "chunk"
+  | "summary"
+  | "entities"
+  | "graph";
+
+export interface UploadStep {
+  id: UploadStepId;
+  label: string;
+  state: "pending" | "active" | "done";
+  output?: string;
+}
+
+export type UploadFileStage = "queued" | "active" | "done" | "skipped" | "failed";
+
+export interface UploadFileState {
+  name: string;
+  stage: UploadFileStage;
+  steps: UploadStep[];
+  chunks?: number;
+  error?: string;
+  reason?: string;
+}
+
+export interface UploadSessionState {
+  total: number;
+  processed: number;
+  skipped: number;
+  failed: number;
+  files: UploadFileState[];
+  done: boolean;
+}
+
+export interface UploadEventHandler {
+  onStart: (total: number, fileNames: string[]) => void;
+  onFileStart: (name: string, index: number, total: number) => void;
+  onStepStart: (name: string, step: string, label: string) => void;
+  onStepDone: (name: string, step: string, output: string) => void;
+  onFileDone: (
+    name: string,
+    status: string,
+    extra?: { error?: string; chunks?: number; reason?: string },
+  ) => void;
+  onSummary: (processed: number, skipped: number, failed: number) => void;
+}
+
 /* ── Chat ─────────────────────────────────────────────── */
 
 export interface ChatMessage {
