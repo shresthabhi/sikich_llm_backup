@@ -1,18 +1,30 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useSearchDocuments } from "@/hooks/useDocuments";
 import { useFileStore } from "@/stores/fileStore";
 import type { SearchParams } from "@/types/api";
+import { apiFetch } from "@/api/client";
 import SearchBar from "./SearchBar";
 import FilterBar from "./FilterBar";
 import FileTable from "./FileTable";
 import UploadDropzone from "./UploadDropzone";
 import BulkActions from "./BulkActions";
 import ReprocessPanel from "./ReprocessPanel";
+import InsightsCard from "./InsightsCard";
 
 export default function FilesPage() {
   const [showUpload, setShowUpload] = useState(false);
+  const [showInsights, setShowInsights] = useState(false);
+  const [insights, setInsights] = useState<Record<string, unknown> | null>(null);
   const devMode = useFileStore((s) => s.devMode);
   const toggleDevMode = useFileStore((s) => s.toggleDevMode);
+
+  useEffect(() => {
+    if (showInsights && !insights) {
+      apiFetch<Record<string, unknown>>("/documents/insights")
+        .then(setInsights)
+        .catch(() => {});
+    }
+  }, [showInsights, insights]);
   const [params, setParams] = useState<SearchParams>({
     q: "",
     file_type: "",
@@ -76,6 +88,20 @@ export default function FilesPage() {
       </div>
 
       {showUpload && <UploadDropzone />}
+
+      {/* Insights toggle */}
+      <button
+        onClick={() => setShowInsights((v) => !v)}
+        className="inline-flex items-center gap-1.5 text-sm text-gray-600 hover:text-blue-600 transition-colors"
+      >
+        <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+            d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+        </svg>
+        {showInsights ? "Hide Insights" : "Show Insights"}
+      </button>
+
+      {showInsights && <InsightsCard insights={insights} />}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="w-full sm:max-w-xs">
