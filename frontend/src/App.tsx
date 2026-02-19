@@ -3,6 +3,7 @@ import Header from "@/components/layout/Header";
 import ChatPage from "@/components/chat/ChatPage";
 import FilesPage from "@/components/files/FilesPage";
 import DocumentsPage from "@/components/documents/DocumentsPage";
+import ExplorerPage from "@/components/graph/ExplorerPage";
 
 export default function App() {
   return (
@@ -12,6 +13,7 @@ export default function App() {
         <Routes>
           <Route path="/chat" element={<ChatPage />} />
           <Route path="/files" element={<FilesPage />} />
+          <Route path="/explorer" element={<ExplorerPage />} />
           <Route path="/documents" element={<DocumentsPage />} />
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Routes>
