@@ -32,9 +32,26 @@ export default function MessageList() {
 
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4">
-      {messages.map((m) => (
-        <MessageBubble key={m.id} message={m} isStreaming={isLoading && m === messages[messages.length - 1] && m.role === "assistant"} />
-      ))}
+      {messages.map((m, idx) => {
+        // Find the most recent user message before this assistant message for highlighting
+        let userQuery: string | undefined;
+        if (m.role === "assistant") {
+          for (let i = idx - 1; i >= 0; i--) {
+            if (messages[i].role === "user") {
+              userQuery = messages[i].content;
+              break;
+            }
+          }
+        }
+        return (
+          <MessageBubble
+            key={m.id}
+            message={m}
+            isStreaming={isLoading && m === messages[messages.length - 1] && m.role === "assistant"}
+            userQuery={userQuery}
+          />
+        );
+      })}
 
       <div ref={bottomRef} />
     </div>
