@@ -5,6 +5,25 @@ import ChatInput from "./ChatInput";
 import { useAsk } from "@/hooks/useQuery";
 import { useChatStore } from "@/stores/chatStore";
 
+function NewChatButton() {
+  const { messages, clearMessages } = useChatStore();
+
+  if (messages.length === 0) return null;
+
+  return (
+    <button
+      onClick={clearMessages}
+      className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+      title="Start a new chat"
+    >
+      <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+      </svg>
+      New chat
+    </button>
+  );
+}
+
 function CopyConversationButton() {
   const { messages } = useChatStore();
   const [copied, setCopied] = useState(false);
@@ -67,6 +86,7 @@ export default function ChatPage() {
       <div className="flex items-center justify-between border-b bg-white px-4 py-2">
         <h1 className="text-sm font-semibold text-gray-700">Chat</h1>
         <div className="flex items-center gap-2">
+          <NewChatButton />
           <CopyConversationButton />
           <AgentToggle />
         </div>
