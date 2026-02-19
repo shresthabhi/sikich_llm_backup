@@ -11,11 +11,15 @@ export function useAsk() {
     appendToken,
     finalizeStream,
     setLoading,
+    setAbortController,
     messages,
   } = useChatStore();
 
   const mutation = useMutation<void, Error, string>({
     mutationFn: async (question: string) => {
+      const ctrl = new AbortController();
+      setAbortController(ctrl);
+
       const chatHistory = messages
         .slice(-10)
         .map((m) => ({ role: m.role, content: m.content }));
@@ -34,8 +38,11 @@ export function useAsk() {
           (token) => appendToken(msgId, token),
           (sources) => finalizeStream(msgId, sources),
           (err) => appendToken(msgId, `\n\nError: ${err}`),
+          ctrl.signal,
         );
       } catch (err) {
+        // User-initiated abort — silent, no error shown
+        if (err instanceof Error && err.name === "AbortError") return;
         // If streaming fails entirely, show error in the message
         appendToken(msgId, `Error: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -46,6 +53,7 @@ export function useAsk() {
     },
     onSettled: () => {
       setLoading(false);
+      setAbortController(null);
     },
   });
 
