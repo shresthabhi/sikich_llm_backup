@@ -22,6 +22,7 @@ export async function streamQuery(
   onToken: (token: string) => void,
   onSources: (sources: SourceItem[]) => void,
   onError: (err: string) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const endpoint = agentMode ? "/api/query/agent/stream" : "/api/query/stream";
 
@@ -29,6 +30,7 @@ export async function streamQuery(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
+    signal,
   });
 
   if (!res.ok) {
