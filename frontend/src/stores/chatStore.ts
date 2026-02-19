@@ -5,6 +5,7 @@ interface ChatState {
   messages: ChatMessage[];
   agentMode: boolean;
   isLoading: boolean;
+  abortController: AbortController | null;
 
   toggleAgentMode: () => void;
   addUserMessage: (content: string) => void;
@@ -16,16 +17,20 @@ interface ChatState {
   /** Finalize a streaming message with sources. */
   finalizeStream: (id: string, sources?: SourceItem[]) => void;
   setLoading: (v: boolean) => void;
+  setAbortController: (ctrl: AbortController | null) => void;
+  /** Abort the in-flight stream and clear the controller. */
+  abortStream: () => void;
   clearMessages: () => void;
 }
 
 let nextId = 0;
 const makeId = () => `msg-${++nextId}-${Date.now()}`;
 
-export const useChatStore = create<ChatState>((set, _get) => ({
+export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   agentMode: true,
   isLoading: false,
+  abortController: null,
 
   toggleAgentMode: () => set((s) => ({ agentMode: !s.agentMode })),
 
@@ -77,5 +82,17 @@ export const useChatStore = create<ChatState>((set, _get) => ({
     })),
 
   setLoading: (isLoading) => set({ isLoading }),
-  clearMessages: () => set({ messages: [] }),
+
+  setAbortController: (ctrl) => set({ abortController: ctrl }),
+
+  abortStream: () =>
+    set((s) => {
+      s.abortController?.abort();
+      return { abortController: null };
+    }),
+
+  clearMessages: () => {
+    get().abortStream();
+    set({ messages: [] });
+  },
 }));
