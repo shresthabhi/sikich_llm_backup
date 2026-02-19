@@ -14,6 +14,7 @@ class SearchDocsInput(BaseModel):
     query: str = Field(description="The search query to find relevant documents")
     k: int = Field(default=5, description="Number of results to return (1-20)", ge=1, le=20)
     file_filter: Optional[str] = Field(default=None, description="Optional filename filter to search within specific files")
+    exhaustive: bool = Field(default=False, description="Set to True for 'list all' or 'what have we done' queries — overrides k to 20 to maximize coverage")
 
 
 class ListFilesInput(BaseModel):
@@ -67,6 +68,22 @@ class GenerateDocumentInput(BaseModel):
 class ExtractSOWVariablesInput(BaseModel):
     """Input schema for extract_sow_variables tool"""
     filename: str = Field(description="The filename of the reference SOW document to extract variables from")
+    focus_area: str = Field(
+        default="billing and scope",
+        description=(
+            "Area to focus extraction on: "
+            "'billing and scope' (default — services, hours, rates, scope items, out-of-scope), "
+            "'project summary' (project name, client, objectives, timeline, stakeholders), "
+            "'financial terms' (total value, payment schedule, billing rate, milestones), "
+            "or any custom area description"
+        )
+    )
+
+
+class ExtractDocumentStructureInput(BaseModel):
+    """Input schema for extract_document_structure tool"""
+    filename: str = Field(description="Filename of the document to extract section structure from")
+    include_content_preview: bool = Field(default=False, description="Include 150-char text preview per section")
 
 
 class GetPrecomputedSummaryInput(BaseModel):
@@ -115,21 +132,27 @@ def get_orchestrator():
 # =============================================================================
 
 @tool(args_schema=SearchDocsInput)
-def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None) -> Dict[str, Any]:
+def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None, exhaustive: bool = False) -> Dict[str, Any]:
     """
     Search through indexed documents using semantic similarity.
 
     Use this tool to find relevant information in the document collection.
     Returns the most relevant document chunks with their sources.
+
+    For "list all" / "what have we done" / coverage queries, set exhaustive=True
+    to override k and return up to 20 results for maximum coverage.
     """
     orchestrator = get_orchestrator()
 
+    # exhaustive mode overrides k for maximum coverage
+    effective_k = 20 if exhaustive else k
+
     # Use advanced retriever if available (hybrid search + optional reranking)
     if hasattr(orchestrator, 'advanced_retriever') and orchestrator.advanced_retriever:
-        docs = orchestrator.advanced_retriever.retrieve(query, k=k, file_filter=file_filter)
+        docs = orchestrator.advanced_retriever.retrieve(query, k=effective_k, file_filter=file_filter)
         file_filter = None  # already applied inside retrieve()
     else:
-        docs = orchestrator.vector_store.similarity_search(query, k=k)
+        docs = orchestrator.vector_store.similarity_search(query, k=effective_k)
 
     # Filter by filename if specified (fallback path)
     if file_filter:
@@ -153,7 +176,8 @@ def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None) 
     return {
         'results': results,
         'count': len(results),
-        'query': query
+        'query': query,
+        'exhaustive_mode': exhaustive
     }
 
 
@@ -507,13 +531,16 @@ def generate_document(
 
 
 @tool(args_schema=ExtractSOWVariablesInput)
-def extract_sow_variables(filename: str) -> Dict[str, Any]:
+def extract_sow_variables(filename: str, focus_area: str = "billing and scope") -> Dict[str, Any]:
     """
-    Extract template variables from an existing SOW document.
+    Extract template variables from an existing document.
 
-    Use this tool when a user wants to create a new SOW "similar to" or "like"
-    an existing one. This extracts variables like client name, services, hours,
-    and rates that can be used as defaults for the new document.
+    Use this tool when a user wants to create a new document "similar to" or "like"
+    an existing one. Supports a focus_area parameter to control what is extracted:
+    - 'billing and scope' (default): services, hours, rates, scope items, out-of-scope
+    - 'project summary': project name, client, objectives, timeline, stakeholders
+    - 'financial terms': total value, payment schedule, billing rate, milestones
+    - any other string: generic extraction for that topic area
 
     The user then only needs to provide what's different (e.g., new client name).
     """
@@ -532,9 +559,16 @@ def extract_sow_variables(filename: str) -> Dict[str, Any]:
     if not target_file:
         return {'error': f'File not found: {filename}'}
 
-    # Get document content with relevant search terms
+    # Search query tailored to focus area
+    focus_queries = {
+        "billing and scope": "services hours roles rates client scope deliverables",
+        "project summary": "project name objectives timeline milestones stakeholders client",
+        "financial terms": "total value payment schedule billing rate invoicing milestones budget",
+    }
+    search_query_base = focus_queries.get(focus_area.lower(), focus_area)
+
     docs = orchestrator.vector_store.similarity_search(
-        f"services hours roles rates client scope deliverables in {target_file['original_filename']}",
+        f"{search_query_base} in {target_file['original_filename']}",
         k=15
     )
 
@@ -551,15 +585,16 @@ def extract_sow_variables(filename: str) -> Dict[str, Any]:
     file_docs.sort(key=lambda x: x.metadata.get('page', 0) or 0)
     combined_content = "\n\n".join([d.page_content for d in file_docs])
 
-    # Use LLM to extract variables
-    extraction_prompt = f"""Analyze this SOW (Statement of Work) document and extract the template variables.
+    # Build extraction prompt dynamically based on focus_area
+    if focus_area.lower() == "billing and scope":
+        extraction_prompt = f"""Analyze this document and extract billing and scope variables.
 
 Document Content:
 {combined_content[:6000]}
 
 Extract and return a JSON object with these fields (use null if not found):
 {{
-    "application_name": "The software/platform being implemented (e.g., Salesforce, Litify, Actionstep)",
+    "application_name": "The software/platform being implemented",
     "service_description": "Brief description of services being provided",
     "services": [
         {{"role": "Role name", "hours": number, "hourly_rate": number}}
@@ -573,11 +608,57 @@ Extract and return a JSON object with these fields (use null if not found):
 
 Return ONLY the JSON object, no explanation or markdown formatting."""
 
+    elif focus_area.lower() == "project summary":
+        extraction_prompt = f"""Analyze this document and extract project summary information.
+
+Document Content:
+{combined_content[:6000]}
+
+Extract and return a JSON object with these fields (use null if not found):
+{{
+    "project_name": "Name of the project or engagement",
+    "client_name": "Client organization name",
+    "objectives": ["List of project objectives"],
+    "timeline": "Project duration or key dates",
+    "milestones": ["List of key milestones"],
+    "stakeholders": ["List of key stakeholders or roles"]
+}}
+
+Return ONLY the JSON object, no explanation or markdown formatting."""
+
+    elif focus_area.lower() == "financial terms":
+        extraction_prompt = f"""Analyze this document and extract financial terms.
+
+Document Content:
+{combined_content[:6000]}
+
+Extract and return a JSON object with these fields (use null if not found):
+{{
+    "total_value": "Total contract or engagement value",
+    "payment_schedule": "How and when payments are made",
+    "billing_rate": "Hourly, daily, or fixed billing rate",
+    "milestones": ["Payment milestones if applicable"],
+    "currency": "Currency used (USD, EUR, etc.)",
+    "invoicing_terms": "Net 30, upon completion, etc."
+}}
+
+Return ONLY the JSON object, no explanation or markdown formatting."""
+
+    else:
+        extraction_prompt = f"""Analyze this document and extract information related to: {focus_area}
+
+Document Content:
+{combined_content[:6000]}
+
+Extract all relevant information about "{focus_area}" and return a structured JSON object.
+Include any key values, lists, or structured data you find related to this topic.
+
+Return ONLY the JSON object, no explanation or markdown formatting."""
+
     response = orchestrator.llm.invoke(extraction_prompt)
 
     # Parse the response
     try:
-        # Try to extract JSON from response
         content = response.content.strip()
         # Remove markdown code blocks if present
         if content.startswith('```'):
@@ -593,12 +674,137 @@ Return ONLY the JSON object, no explanation or markdown formatting."""
 
     return {
         'filename': target_file.get('original_filename'),
+        'focus_area': focus_area,
         'extracted_variables': extracted,
         'file_hash': target_file.get('file_hash', ''),
         'view_url': view_url,
         'chunks_analyzed': len(file_docs),
-        'message': 'Variables extracted from reference document. Use these as defaults for the new SOW. Ask the user what they want to change (typically: client_name, any service modifications).'
+        'message': f'Variables extracted from reference document (focus: {focus_area}). Use these as defaults for the new document. Ask the user what they want to change (typically: client name, contact info, any specific modifications).'
     }
+
+
+@tool(args_schema=ExtractDocumentStructureInput)
+def extract_document_structure(filename: str, include_content_preview: bool = False) -> Dict[str, Any]:
+    """
+    Extract the section outline (table of contents) of any document from chunk header metadata.
+
+    No LLM call, no blob download. Reads H1/H2/H3 header metadata written by SmartChunker
+    during indexing. Use before generating a similar document to understand its structure,
+    or when a user asks "what sections does this document have?".
+
+    If the document has no headers (indexed before SmartChunker, or plain text), returns
+    has_structure=False with a suggestion to reprocess.
+    """
+    import json as _json
+
+    orchestrator = get_orchestrator()
+
+    # Step 1: Resolve filename to file_hash
+    all_files = orchestrator.list_files()
+    target_file = None
+    for f in all_files:
+        if filename.lower() in f.get('original_filename', '').lower():
+            target_file = f
+            break
+
+    if not target_file:
+        return {'error': f'File not found: {filename}'}
+
+    file_hash = target_file.get('file_hash', '')
+    actual_filename = target_file.get('original_filename', filename)
+
+    # Step 2: Retrieve chunks via search_client (Strategy A), fall back to vector_store (B)
+    raw_sections = []
+    search_client = getattr(orchestrator, 'search_client', None)
+
+    if search_client:
+        try:
+            results = search_client.search(
+                search_text="*",
+                select=["id", "metadata", "content"],
+                top=1000
+            )
+            for r in results:
+                meta_str = r.get("metadata", "{}")
+                try:
+                    meta = _json.loads(meta_str) if isinstance(meta_str, str) else meta_str
+                except (ValueError, TypeError):
+                    meta = {}
+                if meta.get("file_hash") != file_hash:
+                    continue
+                section: Dict[str, Any] = {
+                    "H1": meta.get("H1", ""),
+                    "H2": meta.get("H2", ""),
+                    "H3": meta.get("H3", ""),
+                }
+                if include_content_preview:
+                    section["preview"] = (r.get("content", "") or "")[:150]
+                raw_sections.append(section)
+        except Exception:
+            raw_sections = []  # fall through to Strategy B
+
+    # Strategy B fallback: vector similarity search
+    if not raw_sections:
+        try:
+            docs = orchestrator.vector_store.similarity_search(
+                f"structure contents sections headings {actual_filename}",
+                k=30
+            )
+            for doc in docs:
+                if doc.metadata.get('file_hash') != file_hash:
+                    continue
+                section = {
+                    "H1": doc.metadata.get("H1", ""),
+                    "H2": doc.metadata.get("H2", ""),
+                    "H3": doc.metadata.get("H3", ""),
+                }
+                if include_content_preview:
+                    section["preview"] = (doc.page_content or "")[:150]
+                raw_sections.append(section)
+        except Exception:
+            pass
+
+    # Step 3: Deduplicate and build outline
+    seen: set = set()
+    sections = []
+    for s in raw_sections:
+        key = (s.get("H1", ""), s.get("H2", ""), s.get("H3", ""))
+        if key in seen or not any(key):
+            continue
+        seen.add(key)
+        sections.append(s)
+
+    has_structure = bool(sections)
+
+    # Step 4: Build human-readable outline string
+    outline_lines = []
+    for s in sections:
+        h1, h2, h3 = s.get("H1", ""), s.get("H2", ""), s.get("H3", "")
+        if h1 and not h2 and not h3:
+            outline_lines.append(f"# {h1}")
+        elif h2 and not h3:
+            outline_lines.append(f"  ## {h2}")
+        elif h3:
+            outline_lines.append(f"    ### {h3}")
+    outline = "\n".join(outline_lines) if outline_lines else ""
+
+    result: Dict[str, Any] = {
+        "filename": actual_filename,
+        "file_hash": file_hash,
+        "has_structure": has_structure,
+        "section_count": len(sections),
+        "sections": sections,
+        "outline": outline,
+    }
+
+    if not has_structure:
+        result["message"] = (
+            "No section headers found in chunk metadata. This document may have been indexed "
+            "before SmartChunker was added, or it contains no Markdown-style headers. "
+            "Consider reprocessing with process_name='chunking', target_version='v2_smart_headers'."
+        )
+
+    return result
 
 
 @tool(args_schema=GetPrecomputedSummaryInput)
@@ -865,6 +1071,7 @@ ALL_TOOLS = [
     list_templates,
     generate_document,
     extract_sow_variables,
+    extract_document_structure,  # tool #9 — section outline from SmartChunker metadata
     get_precomputed_summary,
     run_graph_query,
     get_client_overview,
