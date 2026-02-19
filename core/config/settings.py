@@ -50,6 +50,15 @@ class Settings:
         self.cosmos_gremlin_database = os.getenv("COSMOS_GREMLIN_DATABASE", "sikich-graph-db")
         self.cosmos_gremlin_graph = os.getenv("COSMOS_GREMLIN_GRAPH", "documents")
 
+        # Advanced Retrieval Configuration
+        self.retrieval_query_rewriting_enabled = os.getenv("RETRIEVAL_QUERY_REWRITING_ENABLED", "false").lower() == "true"
+        self.retrieval_hybrid_search_enabled = os.getenv("RETRIEVAL_HYBRID_SEARCH_ENABLED", "true").lower() == "true"
+        self.retrieval_reranking_enabled = os.getenv("RETRIEVAL_RERANKING_ENABLED", "false").lower() == "true"
+        self.retrieval_candidate_count = int(os.getenv("RETRIEVAL_CANDIDATE_COUNT", "50"))
+        self.retrieval_top_k = int(os.getenv("RETRIEVAL_TOP_K", "5"))
+        self.cohere_api_key = os.getenv("COHERE_API_KEY")
+        self.cohere_rerank_model = os.getenv("COHERE_RERANK_MODEL", "rerank-english-v3.0")
+
         # Document Generation Configuration
         self.templates_dir = "templates"
 
@@ -82,6 +91,11 @@ class Settings:
     def graph_enabled(self) -> bool:
         """True when Cosmos Gremlin endpoint and key are both configured."""
         return bool(self.cosmos_gremlin_endpoint and self.cosmos_gremlin_key)
+
+    @property
+    def cohere_enabled(self) -> bool:
+        """True when a Cohere API key is configured."""
+        return bool(self.cohere_api_key)
 
     def get_storage_account_credentials(self) -> tuple[Optional[str], Optional[str]]:
         """
