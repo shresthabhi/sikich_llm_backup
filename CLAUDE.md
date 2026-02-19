@@ -9,7 +9,7 @@
 
 **Sikich Assistant** is an enterprise RAG system on Microsoft Azure with:
 - Document ingestion (multi-format, dedup, chunking, vector indexing)
-- AI Q&A via LangGraph agent with 13 tools
+- AI Q&A via LangGraph agent with 14 tools
 - Knowledge graph (Cosmos DB Gremlin, optional)
 - Document generation from DOCX templates
 - React SPA frontend + FastAPI backend
@@ -262,22 +262,25 @@ Adding a new abstract method → change all 3 files.
 - Receives last 10 chat messages as context
 - State: `messages`, `tool_calls_count`, `sources`
 
-**13 Tools** (`core/agent/tools.py`):
-1. `search_documents` — semantic vector search
+**14 Tools** (`core/agent/tools.py`):
+1. `search_documents` — semantic vector search. `exhaustive=True` overrides k→20 for "list all" coverage queries.
 2. `list_files` — list docs, filter by tags
 3. `get_file_info` — metadata for specific file
 4. `compare_documents` — compare 2–5 docs
 5. `summarize_document` — fresh LLM summary (slow)
-6. `get_precomputed_summary` — cached summary (fast, no LLM call)
-7. `list_templates` — available doc templates
-8. `generate_document` — create doc from template
-9. `extract_sow_variables` — extract variables from reference SOW
-10. `run_graph_query` — raw Gremlin traversal
-11. `get_client_overview` — all docs/projects/tech for a client
-12. `find_similar_projects` — projects using specific technology
-13. `get_collection_insights` — analyze collection for patterns & gaps
+6. `list_templates` — available doc templates
+7. `generate_document` — create doc from template
+8. `extract_sow_variables` — extract variables from a reference document. `focus_area` param selects extraction schema: `"billing and scope"` (default), `"project summary"`, `"financial terms"`, or any custom string.
+9. `extract_document_structure` — reads H1/H2/H3 header metadata from SmartChunker chunks in Azure AI Search; returns deduplicated section outline. No LLM call, no blob download. Use before `extract_sow_variables` for "like X" doc generation requests.
+10. `get_precomputed_summary` — cached summary (fast, no LLM call)
+11. `run_graph_query` — raw Gremlin traversal
+12. `get_client_overview` — all docs/projects/tech for a client
+13. `find_similar_projects` — projects using specific technology
+14. `get_collection_insights` — analyze collection for patterns & gaps
 
 Tools use global `get_orchestrator()` / `set_orchestrator()` in `tools.py`.
+
+**Agent prompt** (`core/agent/prompts.py`): generic, no hardcoded product/client names. Contains Completeness and Coverage Rules (multi-angle exhaustive search, frequency notation, explicit limit message) and a 9-step document generation workflow (structure → variables → generate).
 
 **Adding a tool**:
 1. Add Pydantic input schema class in `tools.py`
@@ -427,6 +430,10 @@ QueryService._retrieve(query, k)
 | `step_callback` in `_process_single_file()` | Swallows its own exceptions internally — it will never crash the ingestion pipeline. It must be thread-safe (called from a `threading.Thread` in the SSE endpoint). |
 | SSE upload endpoint reads files before the generator | `await f.read()` must happen in the `async` route function, not inside the sync `event_generator()`. The thread has no access to the async context. |
 | `useFileStore.uploadSession` | Pre-populated with all file names as `"queued"` at `onStart` (before any file is processed). Files transition to `"active"` on `file_start`, then `"done"/"skipped"/"failed"` on `file_done`. `setUploadSession(null)` clears the panel. |
+| `extract_document_structure` returns `has_structure=False` | Document was indexed before SmartChunker, or has no `#` headers. Reprocess with `process_name="chunking", target_version="v2_smart_headers"` to populate H1/H2/H3 metadata. |
+| `search_documents` `exhaustive=True` ignores `k` | By design — overrides to `effective_k=20`. Do not pass `k` when using `exhaustive=True`; it will be ignored. |
+| `extract_sow_variables` `focus_area` changes search query too | The vector search query used to retrieve chunks is also tailored per `focus_area`, not just the extraction prompt. A wrong `focus_area` may retrieve off-topic chunks before extraction even starts. |
+| Agent prompt has no hardcoded product/client names | `prompts.py` is now fully generic. Do not add product names (Filevine, Litify, etc.) back — use generic placeholders in examples. |
 
 ---
 
