@@ -66,11 +66,10 @@ class ReprocessingService(BaseService):
                 metadata_obj = FileMetadata(**metadata)
 
                 if process_name == "chunking":
-                    self.logger.warning(
-                        f"Re-chunking is not yet implemented for '{file_hash}'. Skipping."
-                    )
-                    failed.append({"file_hash": file_hash, "reason": "Re-chunking not yet implemented."})
-                    continue
+                    if not hasattr(self.ingest_service, '_rechunk_and_reindex'):
+                        failed.append({"file_hash": file_hash, "reason": "_rechunk_and_reindex not available."})
+                        continue
+                    self.ingest_service._rechunk_and_reindex(file_hash, target_version, metadata_obj)
                 elif process_name == "summarization":
                     self.ingest_service._generate_and_save_summary(file_hash, target_version, metadata_obj)
                 elif process_name == "entity_extraction":
@@ -80,6 +79,13 @@ class ReprocessingService(BaseService):
                         self.ingest_service._populate_graph(file_hash, target_version, metadata_obj)
                     else:
                         self.logger.warning("Graph population requested but graph_repo is not configured.")
+                        failed.append({"file_hash": file_hash, "reason": "Graph repository not configured."})
+                        continue
+                elif process_name == "dynamic_graph_extraction":
+                    if hasattr(self.ingest_service, '_extract_dynamic_graph') and self.ingest_service.graph_repo:
+                        self.ingest_service._extract_dynamic_graph(file_hash, target_version, metadata_obj)
+                    else:
+                        self.logger.warning("Dynamic graph extraction requested but graph_repo is not configured.")
                         failed.append({"file_hash": file_hash, "reason": "Graph repository not configured."})
                         continue
                 else:
@@ -97,13 +103,17 @@ class ReprocessingService(BaseService):
 
                 if success:
                     # Persist updated metadata back to storage
-                    self.metadata_repo.update_metadata(file_hash, {
+                    updates = {
                         "short_summary": metadata_obj.short_summary,
                         "long_summary": metadata_obj.long_summary,
                         "extracted_entities": metadata_obj.extracted_entities,
                         "client_name": metadata_obj.client_name,
                         "processing_versions": metadata_obj.processing_versions,
-                    })
+                    }
+                    # Re-chunking replaces chunk_ids — persist the updated list
+                    if process_name == "chunking":
+                        updates["chunk_ids"] = metadata_obj.chunk_ids
+                    self.metadata_repo.update_metadata(file_hash, updates)
                     succeeded.append(file_hash)
 
             except Exception as e:
