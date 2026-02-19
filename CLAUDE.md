@@ -145,7 +145,7 @@ Project_v1/
 │   │   └── ui/                        # Shared: Button, Input, Modal, Badge, Dropdown
 │   ├── stores/
 │   │   ├── fileStore.ts               # Files, search, filter, pagination state; uploadSession (SSE upload progress)
-│   │   └── chatStore.ts               # Messages, streaming state
+│   │   └── chatStore.ts               # Messages, streaming state, abortController (stream cancellation)
 │   ├── api/
 │   │   └── graph.ts                   # GraphQL queries for graph operations
 │   ├── types/                         # TypeScript definitions
@@ -434,6 +434,7 @@ QueryService._retrieve(query, k)
 | `search_documents` `exhaustive=True` ignores `k` | By design — overrides to `effective_k=20`. Do not pass `k` when using `exhaustive=True`; it will be ignored. |
 | `extract_sow_variables` `focus_area` changes search query too | The vector search query used to retrieve chunks is also tailored per `focus_area`, not just the extraction prompt. A wrong `focus_area` may retrieve off-topic chunks before extraction even starts. |
 | Agent prompt has no hardcoded product/client names | `prompts.py` is now fully generic. Do not add product names (Filevine, Litify, etc.) back — use generic placeholders in examples. |
+| Stream not cancelled on "New Chat" / Escape | `clearMessages()` calls `abortStream()` internally. `useAsk` creates a fresh `AbortController` per mutation and passes `ctrl.signal` to `streamQuery()`. Escape triggers `abortStream()` via a `keydown` listener in `ChatPage` (guarded by `isLoading`). Abort errors are silently swallowed — no toast shown. |
 
 ---
 
