@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import AgentToggle from "./AgentToggle";
 import MessageList from "./MessageList";
 import ChatInput from "./ChatInput";
@@ -80,6 +80,17 @@ function CopyConversationButton() {
 
 export default function ChatPage() {
   const ask = useAsk();
+  const { isLoading, abortStream } = useChatStore();
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isLoading) {
+        abortStream();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isLoading, abortStream]);
 
   return (
     <div className="mx-auto flex h-[calc(100vh-3.5rem)] max-w-3xl flex-col">
