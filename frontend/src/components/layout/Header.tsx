@@ -3,6 +3,7 @@ import { NavLink } from "react-router-dom";
 const links = [
   { to: "/chat", label: "Chat" },
   { to: "/files", label: "Files" },
+  { to: "/explorer", label: "Explorer" },
   // { to: "/documents", label: "Documents" },  // disabled for now
 ] as const;
 
