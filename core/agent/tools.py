@@ -12,7 +12,7 @@ from langchain_core.tools import tool
 class SearchDocsInput(BaseModel):
     """Input schema for search_documents tool"""
     query: str = Field(description="The search query to find relevant documents")
-    k: int = Field(default=3, description="Number of results to return (1-10)", ge=1, le=10)
+    k: int = Field(default=5, description="Number of results to return (1-20)", ge=1, le=20)
     file_filter: Optional[str] = Field(default=None, description="Optional filename filter to search within specific files")
 
 
@@ -80,6 +80,16 @@ class RunGraphQueryInput(BaseModel):
     gremlin_query: str = Field(description="A Gremlin traversal query to execute against the knowledge graph (e.g., \"g.V().hasLabel('Client').valueMap(true)\")")
 
 
+class ClientOverviewInput(BaseModel):
+    """Input schema for get_client_overview tool"""
+    client_name: str = Field(description="Client name to look up")
+
+
+class FindSimilarProjectsInput(BaseModel):
+    """Input schema for find_similar_projects tool"""
+    technology: str = Field(description="Technology name (e.g. 'Dynamics 365', 'Salesforce')")
+
+
 # =============================================================================
 # Tool Registry (populated by orchestrator at runtime)
 # =============================================================================
@@ -114,10 +124,14 @@ def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None) 
     """
     orchestrator = get_orchestrator()
 
-    # Perform similarity search
-    docs = orchestrator.vector_store.similarity_search(query, k=k)
+    # Use advanced retriever if available (hybrid search + optional reranking)
+    if hasattr(orchestrator, 'advanced_retriever') and orchestrator.advanced_retriever:
+        docs = orchestrator.advanced_retriever.retrieve(query, k=k, file_filter=file_filter)
+        file_filter = None  # already applied inside retrieve()
+    else:
+        docs = orchestrator.vector_store.similarity_search(query, k=k)
 
-    # Filter by filename if specified
+    # Filter by filename if specified (fallback path)
     if file_filter:
         docs = [d for d in docs if file_filter.lower() in d.metadata.get('original_filename', '').lower()]
 
@@ -278,12 +292,42 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
                 'chunk_count': 0
             }
 
-    return {
+    # LLM-powered structured comparison
+    file_texts = {}
+    for fname, data in comparison_results.items():
+        if data['found']:
+            file_texts[fname] = "\n".join(c['content'] for c in data['relevant_chunks'])
+
+    comparison_table = None
+    if len(file_texts) >= 2:
+        try:
+            orchestrator_for_llm = get_orchestrator()
+            col_headers = " | ".join(file_texts.keys())
+            doc_sections = "\n\n".join(
+                f"Document: {name}\n{text}" for name, text in file_texts.items()
+            )
+            comparison_prompt = (
+                f'Compare these {len(file_texts)} documents on the topic: "{query}"\n\n'
+                f"{doc_sections}\n\n"
+                f"Return a structured comparison as a markdown table with columns:\n"
+                f"| Aspect | {col_headers} | Key Difference |\n\n"
+                f"Focus on factual differences. Include at least 5 comparison aspects."
+            )
+            response = orchestrator_for_llm.llm.invoke(comparison_prompt)
+            comparison_table = response.content
+        except Exception:
+            pass  # Fall back to raw chunks if LLM call fails
+
+    result = {
         'query': query,
         'files_compared': file_names,
         'comparison': comparison_results,
-        'sources': all_sources
+        'sources': all_sources,
     }
+    if comparison_table:
+        result['comparison_table'] = comparison_table
+
+    return result
 
 
 @tool(args_schema=SummarizeDocInput)
@@ -633,6 +677,184 @@ def run_graph_query(gremlin_query: str) -> Dict[str, Any]:
         }
 
 
+# =============================================================================
+# C1: Graph-Powered Navigation Tools
+# =============================================================================
+
+@tool(args_schema=ClientOverviewInput)
+def get_client_overview(client_name: str) -> Dict[str, Any]:
+    """Get all documents, projects, and technologies for a client via the knowledge graph.
+
+    Use this when users ask about a specific client's history, projects, or technologies.
+    Much faster and more complete than vector search for relationship questions.
+    """
+    import json as _json
+
+    orchestrator = get_orchestrator()
+    graph = getattr(orchestrator, 'graph_repo', None)
+    if not graph:
+        return {"error": "Knowledge graph not available"}
+
+    client_id = f"client_{client_name.lower().replace(' ', '_')}"
+    pk = "Client"
+
+    try:
+        # Get documents for this client
+        documents = graph.run_gremlin_query(
+            f"g.V(['{pk}', '{client_id}']).outE('HAS_DOCUMENT').inV().valueMap(true)"
+        )
+        # Get projects for this client
+        projects = graph.run_gremlin_query(
+            f"g.V(['{pk}', '{client_id}']).outE('HAS_PROJECT').inV().valueMap(true)"
+        )
+        # Get technologies (via documents)
+        technologies = graph.run_gremlin_query(
+            f"g.V(['{pk}', '{client_id}']).outE('HAS_DOCUMENT').inV()"
+            f".outE('USES_TECHNOLOGY').inV().dedup().valueMap(true)"
+        )
+
+        serialise = lambda data: _json.loads(_json.dumps(data, default=str))
+
+        return {
+            "client_name": client_name,
+            "client_id": client_id,
+            "documents": serialise(documents),
+            "document_count": len(documents),
+            "projects": serialise(projects),
+            "project_count": len(projects),
+            "technologies": serialise(technologies),
+            "technology_count": len(technologies),
+        }
+    except Exception as e:
+        return {"error": f"Graph query failed: {str(e)}", "client_name": client_name}
+
+
+@tool(args_schema=FindSimilarProjectsInput)
+def find_similar_projects(technology: str) -> Dict[str, Any]:
+    """Find all projects and documents that use a specific technology.
+
+    Use this when users ask to find past work with a specific technology,
+    e.g. 'find projects using Dynamics 365' or 'what have we done with Salesforce?'.
+    """
+    import json as _json
+
+    orchestrator = get_orchestrator()
+    graph = getattr(orchestrator, 'graph_repo', None)
+    if not graph:
+        return {"error": "Knowledge graph not available"}
+
+    tech_id = f"tech_{technology.lower().replace(' ', '_')}"
+    pk = "Technology"
+
+    try:
+        # Find documents that use this technology
+        documents = graph.run_gremlin_query(
+            f"g.V(['{pk}', '{tech_id}']).inE('USES_TECHNOLOGY').outV().valueMap(true)"
+        )
+
+        # For each document, also find its client
+        doc_with_clients = []
+        for doc in documents:
+            doc_id = doc.get('id', [doc.get('id', '')])[0] if isinstance(doc.get('id'), list) else doc.get('id', '')
+            try:
+                clients = graph.run_gremlin_query(
+                    f"g.V(['Document', '{doc_id}']).inE('HAS_DOCUMENT').outV().valueMap(true)"
+                )
+                doc_entry = _json.loads(_json.dumps(doc, default=str))
+                doc_entry['clients'] = _json.loads(_json.dumps(clients, default=str))
+                doc_with_clients.append(doc_entry)
+            except Exception:
+                doc_with_clients.append(_json.loads(_json.dumps(doc, default=str)))
+
+        return {
+            "technology": technology,
+            "technology_id": tech_id,
+            "documents": doc_with_clients,
+            "document_count": len(doc_with_clients),
+        }
+    except Exception as e:
+        return {"error": f"Graph query failed: {str(e)}", "technology": technology}
+
+
+# =============================================================================
+# C4: Proactive Insights Tool
+# =============================================================================
+
+def _generate_insight_narrative(insights: Dict[str, Any], llm) -> str:
+    """Generate a narrative summary of collection insights using the LLM."""
+    prompt = f"""Analyze these document collection statistics and provide 3-5 actionable insights in 2-3 sentences each:
+
+Total documents: {insights['total_documents']}
+Unclassified documents (no client): {len(insights['unclassified'])}
+Missing summaries: {len(insights['missing_summaries'])}
+Client distribution: {insights['client_doc_counts']}
+Technology distribution: {insights['technology_counts']}
+Recent uploads: {len(insights['recent_uploads'])} in the last batch
+
+Provide insights about:
+1. Collection health (unclassified docs, missing summaries)
+2. Client coverage (which clients have many/few docs)
+3. Technology trends (most common technologies)
+4. Recommendations for improving the collection"""
+
+    response = llm.invoke(prompt)
+    return response.content
+
+
+@tool
+def get_collection_insights() -> Dict[str, Any]:
+    """Analyze the document collection for patterns, gaps, and trends.
+
+    Surfaces: unclassified documents, technology trends, client coverage gaps,
+    and missing summaries. Use when users ask 'what do we have?', 'give me an
+    overview', 'what's missing?', or any collection-level analysis question.
+    """
+    orchestrator = get_orchestrator()
+    all_files = orchestrator.list_files()
+
+    insights: Dict[str, Any] = {
+        "total_documents": len(all_files),
+        "unclassified": [],
+        "technology_counts": {},
+        "client_doc_counts": {},
+        "recent_uploads": [],
+        "missing_summaries": [],
+    }
+
+    for f in all_files:
+        client = f.get("client_name", "")
+        if not client:
+            insights["unclassified"].append(f.get("original_filename", "Unknown"))
+        else:
+            insights["client_doc_counts"][client] = insights["client_doc_counts"].get(client, 0) + 1
+
+        # Count technologies from extracted entities
+        entities = f.get("extracted_entities", {}) or {}
+        techs = entities.get("technologies", []) if isinstance(entities, dict) else []
+        if isinstance(techs, list):
+            for tech in techs:
+                insights["technology_counts"][tech] = insights["technology_counts"].get(tech, 0) + 1
+
+        # Track missing summaries
+        if not f.get("short_summary"):
+            insights["missing_summaries"].append(f.get("original_filename", "Unknown"))
+
+    # Sort files by upload timestamp for recent uploads
+    sorted_files = sorted(all_files, key=lambda x: x.get("upload_timestamp", "") or "", reverse=True)
+    insights["recent_uploads"] = [
+        {"filename": f.get("original_filename", "Unknown"), "date": (f.get("upload_timestamp", "") or "")[:10]}
+        for f in sorted_files[:5]
+    ]
+
+    # Generate narrative insights
+    try:
+        insights["narrative"] = _generate_insight_narrative(insights, orchestrator.llm)
+    except Exception:
+        insights["narrative"] = "Unable to generate narrative insights."
+
+    return insights
+
+
 # List of all tools for the agent
 ALL_TOOLS = [
     search_documents,
@@ -645,4 +867,7 @@ ALL_TOOLS = [
     extract_sow_variables,
     get_precomputed_summary,
     run_graph_query,
+    get_client_overview,
+    find_similar_projects,
+    get_collection_insights,
 ]
