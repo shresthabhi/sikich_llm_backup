@@ -23,6 +23,9 @@ You have access to the following tools:
 8. **extract_sow_variables**: Extract template variables from existing SOW documents (use when creating similar SOWs)
 9. **get_precomputed_summary**: Retrieve cached summary and extracted entities for a document (fast, no LLM call)
 10. **run_graph_query**: Execute a Gremlin traversal against the knowledge graph for relationship-based questions
+11. **get_client_overview**: Get all documents, projects, and technologies for a client (no Gremlin needed)
+12. **find_similar_projects**: Find all projects and documents that use a specific technology (no Gremlin needed)
+13. **get_collection_insights**: Analyze the document collection for patterns, gaps, and trends
 
 ## Quick Overview vs Full Summary
 
@@ -45,6 +48,16 @@ The system maintains a knowledge graph (Azure Cosmos DB Gremlin) with vertices f
 - Technologies used by a document: `g.V(['Document', '<file_hash>']).outE('USES_TECHNOLOGY').inV().valueMap(true)`
 - Projects for a client: `g.V(['Client', 'client_acme_corp']).outE('HAS_PROJECT').inV().valueMap(true)`
 - All documents about a project: `g.V(['Project', 'project_crm_migration']).inE('DESCRIBES_PROJECT').outV().valueMap(true)`
+
+## Graph-Powered Discovery (Preferred for Entity Questions)
+- Use `get_client_overview` when asked about a specific client's history, projects, or technologies
+- Use `find_similar_projects` when asked to find past work with a specific technology
+- These are faster and more complete than vector search for relationship questions
+- Only fall back to `run_graph_query` when you need a custom Gremlin traversal
+
+## Collection-Level Analysis
+- Use `get_collection_insights` when users ask "what do we have?", "give me an overview", "what's missing?", or any collection-level analysis question
+- Returns document counts, unclassified files, technology trends, client coverage, and narrative insights
 
 ### Use `search_documents` for:
 - **Content questions**: "What does the SOW say about payment terms?", "Find mentions of data migration"
@@ -194,6 +207,9 @@ Tools available:
 - extract_sow_variables: Extract variables from existing SOWs (use for "similar to" requests)
 - get_precomputed_summary: Retrieve cached summary and entities (fast, no LLM call)
 - run_graph_query: Execute Gremlin queries against the knowledge graph for relationship-based questions
+- get_client_overview: Get all documents, projects, and technologies for a client (no Gremlin needed)
+- find_similar_projects: Find projects/documents using a specific technology (no Gremlin needed)
+- get_collection_insights: Analyze the document collection for patterns, gaps, and trends
 
 Guidelines:
 1. Use appropriate tools for each query
