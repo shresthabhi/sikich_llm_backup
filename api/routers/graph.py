@@ -21,7 +21,9 @@ def get_graph_overview():
     try:
         nodes = graph.run_gremlin_query(
             "g.V().project('id','label','name','pk')"
-            ".by(id).by(label).by(values('name')).by(values('pk'))"
+            ".by(id).by(label)"
+            ".by(coalesce(values('name'), constant('')))"
+            ".by(coalesce(values('pk'), constant('')))"
         )
         edges = graph.run_gremlin_query(
             "g.E().project('source','target','label')"
@@ -57,7 +59,7 @@ def get_node_details(node_id: str, pk: str = ""):
             f".by(constant('out'))"
             f".by(otherV().id())"
             f".by(otherV().label())"
-            f".by(otherV().values('name'))"
+            f".by(coalesce(otherV().values('name'), constant('')))"
         )
     except HTTPException:
         raise
