@@ -3,6 +3,8 @@ Enhanced Azure RAG Orchestrator (Refactored)
 """
 
 from typing import Any, List, Dict, Tuple, Optional
+from azure.search.documents import SearchClient
+from azure.core.credentials import AzureKeyCredential
 from azure.storage.blob import BlobServiceClient
 from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -23,10 +25,13 @@ from .services import (
     DocumentService,
     ReprocessingService
 )
+# Retrieval
+from .retrieval import AdvancedRetriever, QueryRewriter, CohereReranker, LLMReranker
 # Utilities
 from .repositories.metadata_manager import FileMetadataManager
 from .processing.file_processor import MultiFormatProcessor
 from .processing.deduplication import DeduplicationService
+from .processing.chunker import SmartChunker
 from .utils.logger import setup_logger
 
 
@@ -55,10 +60,17 @@ class EnhancedAzureRAGOrchestrator:
             embedding_function=self.llm_provider.get_embedding_model().embed_query,
         )
 
-        # Initialize text splitter
-        self.text_splitter = RecursiveCharacterTextSplitter(
+        # Initialize smart chunker (MarkdownHeader + RecursiveCharacter fallback)
+        self.text_splitter = SmartChunker(
             chunk_size=self.settings.chunk_size,
-            chunk_overlap=self.settings.chunk_overlap
+            chunk_overlap=self.settings.chunk_overlap,
+        )
+
+        # Raw Azure AI Search client — used by IngestService for chunk deletion by file_hash
+        self.search_client = SearchClient(
+            endpoint=self.settings.azure_search_endpoint,
+            index_name=self.settings.azure_search_index_name,
+            credential=AzureKeyCredential(self.settings.azure_search_key),
         )
 
         # Initialize blob storage client
@@ -85,6 +97,9 @@ class EnhancedAzureRAGOrchestrator:
             container_name=self.container_name
         )
 
+        # Initialize advanced retriever
+        self.advanced_retriever = self._build_advanced_retriever()
+
         # Initialize optional Graph repository (Cosmos DB Gremlin)
         self.graph_repo = None
         if self.settings.graph_enabled:
@@ -110,13 +125,15 @@ class EnhancedAzureRAGOrchestrator:
             dedup_service=self.dedup_service,
             llm_provider=self.llm_provider,
             graph_repo=self.graph_repo,
+            search_client=self.search_client,
         )
 
         self.query_service = QueryService(
             vector_store=self.vector_store,
             llm_provider=self.llm_provider,
             metadata_repo=self.metadata_repo,
-            blob_repo=self.blob_repo
+            blob_repo=self.blob_repo,
+            advanced_retriever=self.advanced_retriever,
         )
         self.query_service.set_orchestrator(self)
 
@@ -159,7 +176,40 @@ class EnhancedAzureRAGOrchestrator:
 
         self.logger.info("EnhancedAzureRAGOrchestrator initialization complete")
 
-    # ... (rest of the class methods remain the same)
+    # =========================================================================
+    # PRIVATE HELPERS
+    # =========================================================================
+
+    def _build_advanced_retriever(self) -> AdvancedRetriever:
+        """Build the AdvancedRetriever based on current settings."""
+        fast_llm = self.llm_provider.get_llm("fast")
+
+        query_rewriter = (
+            QueryRewriter(fast_llm, n_variants=3)
+            if self.settings.retrieval_query_rewriting_enabled
+            else None
+        )
+
+        reranker = None
+        if self.settings.retrieval_reranking_enabled:
+            if self.settings.cohere_enabled:
+                reranker = CohereReranker(
+                    self.settings.cohere_api_key,
+                    self.settings.cohere_rerank_model,
+                )
+            else:
+                reranker = LLMReranker(fast_llm)
+
+        return AdvancedRetriever(
+            vector_store=self.vector_store,
+            query_rewriter=query_rewriter,
+            reranker=reranker,
+            candidate_count=self.settings.retrieval_candidate_count,
+            top_k=self.settings.retrieval_top_k,
+            hybrid_search_enabled=self.settings.retrieval_hybrid_search_enabled,
+            query_rewriting_enabled=self.settings.retrieval_query_rewriting_enabled,
+            reranking_enabled=self.settings.retrieval_reranking_enabled,
+        )
 
     # =========================================================================
     # PUBLIC API - Facade methods that delegate to services
