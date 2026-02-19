@@ -7,6 +7,7 @@ from langchain_classic.prompts import PromptTemplate
 from .base_service import BaseService
 from ..llm import LLMProvider
 from ..repositories import MetadataRepository, BlobRepository
+from ..retrieval import AdvancedRetriever
 
 
 class QueryService(BaseService):
@@ -25,7 +26,8 @@ class QueryService(BaseService):
         vector_store: AzureSearch,
         llm_provider: LLMProvider,
         metadata_repo: MetadataRepository,
-        blob_repo: BlobRepository
+        blob_repo: BlobRepository,
+        advanced_retriever: Optional[AdvancedRetriever] = None,
     ):
         """
         Initialize query service with dependencies.
@@ -35,9 +37,16 @@ class QueryService(BaseService):
         self.llm_provider = llm_provider
         self.metadata_repo = metadata_repo
         self.blob_repo = blob_repo
+        self.advanced_retriever = advanced_retriever
         self._orchestrator = None
         self._agent = None
         self.logger.info("QueryService initialized")
+
+    def _retrieve(self, query: str, k: int = 5) -> List:
+        """Retrieve documents using advanced retriever if available, else fall back to vector search."""
+        if self.advanced_retriever:
+            return self.advanced_retriever.retrieve(query, k=k)
+        return self.vector_store.similarity_search(query, k=k)
 
     def ask(self, query: str) -> Tuple[str, List[Dict]]:
         """
@@ -55,8 +64,8 @@ class QueryService(BaseService):
 
         try:
             # Retrieve relevant chunks
-            self.logger.debug("Performing similarity search in vector store")
-            docs = self.vector_store.similarity_search(query, k=3)
+            self.logger.debug("Performing retrieval from vector store")
+            docs = self._retrieve(query, k=5)
             self.logger.info(f"Retrieved {len(docs)} relevant documents")
 
             # Build context
@@ -64,15 +73,16 @@ class QueryService(BaseService):
             self.logger.debug(f"Built context with {len(context)} characters")
 
             # Generate response with enhanced prompt
-            template = """You are a professional assistant helping with document analysis.
-Use the following context to answer the question. If you don't know the answer based on the context, say so clearly.
+            template = """You are a senior consultant at Sikich. Your role is to provide precise, structured answers
+based only on the provided context. Extract specific figures, names, dates, and obligations.
+If the context does not contain the answer, state this clearly — do not speculate.
 
 Context:
 {context}
 
 Question: {question}
 
-Answer:"""
+Answer (be specific, cite sections or figures when present):"""
 
             prompt = PromptTemplate.from_template(template)
             formatted_prompt = prompt.format(context=context, question=query)
@@ -242,18 +252,19 @@ Answer:"""
         self._log_operation_start("ask_stream", query=query[:100])
 
         try:
-            docs = self.vector_store.similarity_search(query, k=3)
+            docs = self._retrieve(query, k=5)
             context = "\n\n".join([doc.page_content for doc in docs])
 
-            template = """You are a professional assistant helping with document analysis.
-Use the following context to answer the question. If you don't know the answer based on the context, say so clearly.
+            template = """You are a senior consultant at Sikich. Your role is to provide precise, structured answers
+based only on the provided context. Extract specific figures, names, dates, and obligations.
+If the context does not contain the answer, state this clearly — do not speculate.
 
 Context:
 {context}
 
 Question: {question}
 
-Answer:"""
+Answer (be specific, cite sections or figures when present):"""
 
             prompt = PromptTemplate.from_template(template)
             formatted_prompt = prompt.format(context=context, question=query)
