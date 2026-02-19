@@ -12,6 +12,7 @@ import type {
   GenerateDocumentResult,
   ReprocessRequest,
   ReprocessResult,
+  UploadEventHandler,
 } from "@/types/api";
 
 /* ── List & Get ───────────────────────────────────────── */
@@ -96,6 +97,66 @@ export function generateDocument(
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+/* ── Upload Stream ───────────────────────────────────── */
+
+/** Stream upload progress via SSE. Mirrors the streamQuery() pattern. */
+export async function uploadDocumentsStream(
+  files: File[],
+  tags: string | undefined,
+  handlers: UploadEventHandler,
+): Promise<void> {
+  const form = new FormData();
+  files.forEach((f) => form.append("files", f));
+  if (tags) form.append("tags", tags);
+
+  const res = await fetch("/api/documents/upload/stream", {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) throw new Error(`Upload stream failed: ${res.status}`);
+
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data: ")) continue;
+      const data = trimmed.slice(6);
+      if (data === "[DONE]") return;
+      try {
+        const ev = JSON.parse(data);
+        if (ev.type === "start") {
+          handlers.onStart(ev.total, []);
+        } else if (ev.type === "file_start") {
+          handlers.onFileStart(ev.name, ev.index, ev.total);
+        } else if (ev.type === "step_start") {
+          handlers.onStepStart(ev.name, ev.step, ev.label);
+        } else if (ev.type === "step_done") {
+          handlers.onStepDone(ev.name, ev.step, ev.output);
+        } else if (ev.type === "file_done") {
+          handlers.onFileDone(ev.name, ev.status, {
+            error: ev.error,
+            chunks: ev.chunks,
+            reason: ev.reason,
+          });
+        } else if (ev.type === "summary") {
+          handlers.onSummary(ev.processed, ev.skipped, ev.failed);
+        }
+      } catch {
+        /* skip malformed SSE lines */
+      }
+    }
+  }
 }
 
 /* ── Reprocess ───────────────────────────────────────── */
