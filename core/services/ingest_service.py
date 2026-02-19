@@ -5,7 +5,7 @@ import uuid
 import json
 import tempfile
 from datetime import datetime
-from typing import List, Dict, Optional, Callable
+from typing import List, Dict, Optional, Callable, Any
 from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -36,11 +36,12 @@ class IngestService(BaseService):
         metadata_repo: MetadataRepository,
         blob_repo: BlobRepository,
         vector_store: AzureSearch,
-        text_splitter: RecursiveCharacterTextSplitter,
+        text_splitter,  # RecursiveCharacterTextSplitter or SmartChunker
         file_processor: MultiFormatProcessor,
         dedup_service: DeduplicationService,
         llm_provider: LLMProvider,
         graph_repo: Optional[GraphRepository] = None,
+        search_client: Optional[Any] = None,
     ):
         """
         Initialize ingest service with dependencies.
@@ -65,6 +66,7 @@ class IngestService(BaseService):
         self.dedup_service = dedup_service
         self.llm_provider = llm_provider
         self.graph_repo = graph_repo
+        self.search_client = search_client
 
     def ingest_and_index(
         self,
@@ -160,16 +162,32 @@ class IngestService(BaseService):
         tags: List[str],
         idx: int,
         total_files: int,
-        progress_callback: Optional[Callable]
+        progress_callback: Optional[Callable],
+        step_callback: Optional[Callable] = None,
     ) -> Dict:
         """
         Process a single file through the ingestion pipeline.
+
+        Args:
+            step_callback: Optional callable(filename, step_id, state, message)
+                           state is "start" or "done". Called around each major step.
         """
         tmp_path = None
         blob_name = None
+
+        def _cb(step: str, state: str, message: str) -> None:
+            if step_callback:
+                try:
+                    step_callback(file.name, step, state, message)
+                except Exception:
+                    pass
+
         try:
             # 1. Calculate hash & check for duplicates
+            _cb("hash", "start", "Computing file hash")
             file_hash = self.dedup_service.calculate_hash(file.getvalue())
+            _cb("hash", "done", f"{file_hash[:12]}...")
+
             is_dup, existing = self.dedup_service.check_duplicate(file_hash)
             if is_dup:
                 self.logger.warning(f"Duplicate detected: {file.name} (hash: {file_hash[:16]}...)")
@@ -184,13 +202,17 @@ class IngestService(BaseService):
             if not self.file_processor.is_supported(file_type):
                 tmp_path = self.file_processor.convert_to_pdf(tmp_path, file_type)
                 file_type = 'pdf'
-            
+
+            _cb("extract", "start", "Extracting text")
             documents = self.file_processor.load_document(tmp_path, file_type)
+            _cb("extract", "done", f"{len(documents)} page(s) extracted")
 
             # 3. Upload to Blob Storage
             blob_name = f"{file_hash}_{file.name}"
             file.seek(0)
+            _cb("upload", "start", "Uploading to storage")
             self.blob_repo.upload(file.getvalue(), blob_name)
+            _cb("upload", "done", f"{len(file.getvalue()) // 1024} KB uploaded")
 
             # 4. Add metadata to chunks
             chunk_ids = []
@@ -203,8 +225,10 @@ class IngestService(BaseService):
                 chunk_ids.append(doc_id)
 
             # 5. Chunk and index
+            _cb("chunk", "start", "Chunking & indexing")
             chunks = self.text_splitter.split_documents(documents)
             self.vector_store.add_documents(chunks)
+            _cb("chunk", "done", f"{len(chunks)} chunks indexed")
 
             # 6. Prepare metadata object
             file_metadata = FileMetadata(
@@ -217,26 +241,48 @@ class IngestService(BaseService):
                 chunk_ids=chunk_ids,
                 status='indexed',
                 upload_timestamp=datetime.utcnow().isoformat(),
-                processing_versions={"chunking": "v1_markdown_headers", "embedding": "v1_text-embedding-3-large"}
+                processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"}
             )
 
             # 7. Enrichment Steps
+            _cb("summary", "start", "Generating summary")
             self._generate_and_save_summary(file_hash, "v1_gpt35_fast", file_metadata)
+            summary_text = file_metadata.short_summary or ""
+            _cb("summary", "done", summary_text[:100] + ("..." if len(summary_text) > 100 else ""))
+
+            _cb("entities", "start", "Extracting entities")
             self._extract_and_save_entities(file_hash, "v1_gpt35_fast", file_metadata)
+            entities = file_metadata.extracted_entities or {}
+            client = entities.get("client_name") if isinstance(entities, dict) else ""
+            entities_preview = f"Client: {client}" if client else "Entities extracted"
+            _cb("entities", "done", entities_preview)
 
             # 7b. Graph population (if configured, best-effort)
             if self.graph_repo:
                 try:
+                    _cb("graph", "start", "Populating knowledge graph")
                     self._populate_graph(file_hash, "v1_initial", file_metadata)
+                    _cb("graph", "done", "Graph updated")
                 except Exception as e:
                     self.logger.warning(f"Graph population failed for {file_hash}, continuing: {e}")
+
+            # 7c. Dynamic graph extraction (if configured, best-effort)
+            if self.graph_repo:
+                try:
+                    self._extract_dynamic_graph(file_hash, "v1", file_metadata)
+                except Exception as e:
+                    self.logger.warning(f"Dynamic graph extraction failed for {file_hash}, continuing: {e}")
 
             # 8. Save final metadata
             self.metadata_repo.save(file_metadata.to_dict())
 
             self.logger.info(f"[{idx}/{total_files}] Successfully processed and enriched {file.name}")
-            return {'status': 'processed', 'message': f" {file.name}: Successfully indexed ({len(chunks)} chunks)"}
-        
+            return {
+                'status': 'processed',
+                'message': f" {file.name}: Successfully indexed ({len(chunks)} chunks)",
+                'chunks': len(chunks),
+            }
+
         except Exception as e:
             self.logger.error(f"Error processing {file.name}: {e}", exc_info=True)
             # Cleanup on failure
@@ -416,6 +462,184 @@ class IngestService(BaseService):
 
         metadata_obj.processing_versions["graph_population"] = version
         self.logger.info(f"Successfully populated graph for {file_hash}")
+
+    def _extract_dynamic_graph(self, file_hash: str, version: str, metadata_obj: FileMetadata):
+        """
+        Run LLM-based dynamic entity/relationship extraction on document chunks
+        and push results into the Gremlin graph.
+
+        Designed to run AFTER _populate_graph() so the Document vertex already exists.
+        Gated by self.graph_repo — skips silently if graph is not configured.
+
+        Args:
+            file_hash: Document hash (used as Document vertex ID).
+            version: Version string to stamp in processing_versions (e.g., "v1").
+            metadata_obj: FileMetadata instance (version stamp is written here).
+        """
+        if not self.graph_repo:
+            self.logger.warning("Graph repo not configured; skipping dynamic graph extraction")
+            return
+
+        try:
+            from ..processing.graph_extractor import DynamicGraphExtractor
+
+            chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
+            if not chunks:
+                self.logger.warning(f"No chunks found for {file_hash[:8]}, skipping dynamic graph")
+                return
+
+            extractor = DynamicGraphExtractor(
+                llm=self.llm_provider.get_llm("fast"),
+                graph_repo=self.graph_repo,
+            )
+            stats = extractor.extract_and_upsert(chunks, file_hash)
+
+            metadata_obj.processing_versions["dynamic_graph_extraction"] = version
+            self.logger.info(f"Dynamic graph extraction complete: {stats}")
+
+        except Exception as e:
+            self.logger.error(f"Dynamic graph extraction failed for {file_hash[:8]}: {e}")
+            # Do not raise — enrichment methods must not break the ingestion pipeline
+
+    def _delete_chunks_from_index(self, file_hash: str) -> int:
+        """
+        Delete all Azure AI Search documents belonging to a file_hash.
+
+        Scans the index (auto-paginated), parses the JSON metadata field of each
+        document, collects IDs where file_hash matches, then deletes in batches.
+
+        Args:
+            file_hash: The document hash to purge from the index.
+
+        Returns:
+            Number of chunks deleted.
+
+        Raises:
+            RuntimeError if search_client is not configured.
+        """
+        if not self.search_client:
+            raise RuntimeError(
+                "search_client not configured — cannot delete chunks from index. "
+                "Pass search_client= when constructing IngestService."
+            )
+
+        try:
+            ids_to_delete = []
+            # Iterate all documents; SearchItemPaged auto-paginates
+            for result in self.search_client.search(
+                search_text="*",
+                select=["id", "metadata"],
+            ):
+                raw_meta = result.get("metadata") or "{}"
+                try:
+                    meta = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
+                except Exception:
+                    meta = {}
+                if meta.get("file_hash") == file_hash:
+                    ids_to_delete.append(result["id"])
+
+            if not ids_to_delete:
+                self.logger.info(f"No index chunks found for {file_hash[:8]}")
+                return 0
+
+            # Delete in batches of 1000 (Azure Search limit per request)
+            batch_size = 1000
+            deleted = 0
+            for i in range(0, len(ids_to_delete), batch_size):
+                batch = [{"id": id_} for id_ in ids_to_delete[i : i + batch_size]]
+                self.search_client.delete_documents(documents=batch)
+                deleted += len(batch)
+
+            self.logger.info(f"Deleted {deleted} index chunks for {file_hash[:8]}")
+            return deleted
+
+        except Exception as e:
+            self.logger.error(f"Failed to delete index chunks for {file_hash[:8]}: {e}")
+            raise
+
+    def _rechunk_and_reindex(self, file_hash: str, version: str, metadata_obj: FileMetadata):
+        """
+        Re-chunk a document with the SmartChunker and re-index it in Azure AI Search.
+
+        Pipeline:
+          1. Download original file from blob storage
+          2. Delete existing chunks from the vector index
+          3. Load and re-chunk with SmartChunker
+          4. Index new chunks
+          5. Stamp processing_versions["chunking"] = version
+
+        Args:
+            file_hash: Document hash.
+            version: Version string to stamp (e.g., "v2_smart_headers").
+            metadata_obj: FileMetadata instance — chunk_ids and processing_versions are updated in place.
+        """
+        from ..processing.chunker import SmartChunker
+
+        tmp_path = None
+        try:
+            # 1. Fetch blob
+            meta_dict = self.metadata_repo.get_by_hash(file_hash)
+            blob_name = (meta_dict or {}).get("blob_name", "")
+            if not blob_name:
+                raise ValueError(f"No blob_name in metadata for {file_hash[:8]}")
+
+            blob_data = self.blob_repo.download(blob_name)
+            if not blob_data:
+                raise ValueError(f"Could not download blob '{blob_name}' for {file_hash[:8]}")
+
+            # 2. Delete old chunks from the vector index (best-effort)
+            try:
+                deleted = self._delete_chunks_from_index(file_hash)
+                self.logger.info(f"Removed {deleted} old chunks for {file_hash[:8]}")
+            except Exception as e:
+                self.logger.warning(f"Could not delete old chunks (continuing anyway): {e}")
+
+            # 3. Write blob to temp file and load
+            filename = metadata_obj.original_filename
+            file_type = metadata_obj.file_type
+            suffix = os.path.splitext(filename)[1] or f".{file_type}"
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(blob_data)
+                tmp_path = tmp.name
+
+            documents = self.file_processor.load_document(tmp_path, file_type)
+
+            # 4. Annotate each loaded document with file-level metadata
+            new_chunk_ids = []
+            for doc in documents:
+                doc_id = str(uuid.uuid4())
+                doc.metadata.update({
+                    "document_id": doc_id,
+                    "file_hash": file_hash,
+                    "original_filename": filename,
+                    "upload_timestamp": metadata_obj.upload_timestamp,
+                })
+                new_chunk_ids.append(doc_id)
+
+            # 5. Chunk with SmartChunker (or fall back to text_splitter)
+            chunk_size = getattr(self.text_splitter, "chunk_size", 1000)
+            chunk_overlap = getattr(self.text_splitter, "chunk_overlap", 150)
+            chunker = SmartChunker(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+            chunks = chunker.split_documents(documents)
+
+            # 6. Re-index
+            self.vector_store.add_documents(chunks)
+
+            # 7. Update metadata in place
+            metadata_obj.chunk_ids = new_chunk_ids
+            metadata_obj.processing_versions["chunking"] = version
+
+            self.logger.info(
+                f"Re-chunked {file_hash[:8]}: {len(chunks)} chunks with SmartChunker ({version})"
+            )
+
+        except Exception as e:
+            self.logger.error(f"Re-chunking failed for {file_hash[:8]}: {e}", exc_info=True)
+            raise  # caller decides how to handle
+
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
     def process_single_duplicate(
         self,
