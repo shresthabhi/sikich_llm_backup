@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+vendor/
+.venv/
+
+# Build outputs
+dist/
+build/
+*.lock
+package-lock.json
+
+# Large assets
+*.svg
+*.png
+*.jpg
+*.csv
+*.json # Only if huge data files
+
+__pycache__
+.pytest_cache
+.ruff_cache
+
+
