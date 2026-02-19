@@ -1,8 +1,12 @@
 """Document management endpoints (upload, list, get, delete, tags, generate, bulk ops, search)."""
 
+import json
+import threading
+from queue import Empty, Queue
 from typing import List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import StreamingResponse
 
 from api.dependencies import UploadFileAdapter, get_orchestrator
 from api.schemas.documents import (
@@ -16,6 +20,12 @@ from api.schemas.documents import (
 from api.schemas.responses import APIResponse
 
 router = APIRouter(prefix="/documents", tags=["documents"])
+
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Connection": "keep-alive",
+}
 
 
 # ---- POST /api/documents/upload ----------------------------------------
@@ -53,6 +63,87 @@ async def upload_documents(
     result["duplicates"] = clean_dupes
 
     return APIResponse.ok(UploadResult(**result).model_dump())
+
+
+# ---- POST /api/documents/upload/stream ---------------------------------
+
+@router.post("/upload/stream")
+async def upload_documents_stream(
+    files: List[UploadFile] = File(...),
+    tags: Optional[str] = Form(None),
+):
+    """Streaming upload endpoint — returns SSE events (text/event-stream).
+
+    Emits per-file, per-step progress events as each file is processed.
+    The stream terminates with ``data: [DONE]``.
+    """
+    orch = get_orchestrator()
+    tags_list: List[str] = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
+
+    # Read all file bytes upfront (async, fast) before entering the sync generator
+    file_adapters: List[UploadFileAdapter] = []
+    for f in files:
+        content = await f.read()
+        file_adapters.append(UploadFileAdapter(f.filename or "unnamed", content))
+
+    def event_generator():
+        q: Queue = Queue()
+        SENTINEL = object()
+
+        def step_callback(name: str, step: str, state: str, message: str) -> None:
+            event_type = "step_start" if state == "start" else "step_done"
+            q.put({"type": event_type, "name": name, "step": step,
+                   "label": message, "output": message})
+
+        def processing_thread() -> None:
+            total = len(file_adapters)
+            counts = {"processed": 0, "skipped": 0, "failed": 0}
+            q.put({"type": "start", "total": total})
+
+            for i, adapter in enumerate(file_adapters, 1):
+                q.put({"type": "file_start", "index": i, "total": total, "name": adapter.name})
+                try:
+                    result = orch.ingest_service._process_single_file(
+                        adapter, tags_list, i, total,
+                        progress_callback=None,
+                        step_callback=step_callback,
+                    )
+                except Exception as exc:
+                    result = {"status": "failed", "message": str(exc)}
+
+                status = result.get("status", "failed")
+                if status == "processed":
+                    counts["processed"] += 1
+                    q.put({"type": "file_done", "name": adapter.name,
+                           "status": "processed", "chunks": result.get("chunks", 0)})
+                elif status == "duplicate":
+                    counts["skipped"] += 1
+                    q.put({"type": "file_done", "name": adapter.name,
+                           "status": "skipped", "reason": "Duplicate"})
+                else:
+                    counts["failed"] += 1
+                    q.put({"type": "file_done", "name": adapter.name,
+                           "status": "failed", "error": result.get("message", "Unknown error")})
+
+            q.put({"type": "summary", **counts})
+            q.put(SENTINEL)
+
+        thread = threading.Thread(target=processing_thread, daemon=True)
+        thread.start()
+
+        while True:
+            try:
+                item = q.get(timeout=120)
+                if item is SENTINEL:
+                    break
+                yield f"data: {json.dumps(item)}\n\n"
+            except Empty:
+                yield 'data: {"type":"heartbeat"}\n\n'
+
+        thread.join(timeout=5)
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 # ---- GET /api/documents ------------------------------------------------
@@ -116,6 +207,48 @@ def search_documents(
         page=page, page_size=page_size,
     )
     return APIResponse.ok(result)
+
+
+# ---- GET /api/documents/insights ---------------------------------------
+
+@router.get("/insights", response_model=APIResponse)
+def get_document_insights():
+    """Return collection-level analytics for the files page."""
+    orch = get_orchestrator()
+    all_files = orch.list_files()
+
+    insights = {
+        "total_documents": len(all_files),
+        "unclassified": [],
+        "technology_counts": {},
+        "client_doc_counts": {},
+        "recent_uploads": [],
+        "missing_summaries": [],
+    }
+
+    for f in all_files:
+        client = f.get("client_name", "")
+        if not client:
+            insights["unclassified"].append(f.get("original_filename", "Unknown"))
+        else:
+            insights["client_doc_counts"][client] = insights["client_doc_counts"].get(client, 0) + 1
+
+        entities = f.get("extracted_entities", {}) or {}
+        techs = entities.get("technologies", []) if isinstance(entities, dict) else []
+        if isinstance(techs, list):
+            for tech in techs:
+                insights["technology_counts"][tech] = insights["technology_counts"].get(tech, 0) + 1
+
+        if not f.get("short_summary"):
+            insights["missing_summaries"].append(f.get("original_filename", "Unknown"))
+
+    sorted_files = sorted(all_files, key=lambda x: x.get("upload_timestamp", "") or "", reverse=True)
+    insights["recent_uploads"] = [
+        {"filename": f.get("original_filename", "Unknown"), "date": (f.get("upload_timestamp", "") or "")[:10]}
+        for f in sorted_files[:5]
+    ]
+
+    return APIResponse.ok(insights)
 
 
 # ---- POST /api/documents/generate --------------------------------------
