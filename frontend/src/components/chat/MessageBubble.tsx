@@ -60,7 +60,7 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-export default function MessageBubble({ message, isStreaming = false }: { message: ChatMessage; isStreaming?: boolean }) {
+export default function MessageBubble({ message, isStreaming = false, userQuery }: { message: ChatMessage; isStreaming?: boolean; userQuery?: string }) {
   const isUser = message.role === "user";
 
   return (
@@ -90,7 +90,7 @@ export default function MessageBubble({ message, isStreaming = false }: { messag
                 Sources
               </p>
               {message.sources.map((s, i) => (
-                <SourceCard key={`${s.file_hash}-${i}`} source={s} />
+                <SourceCard key={`${s.file_hash}-${i}`} source={s} query={userQuery} />
               ))}
             </div>
           )}
