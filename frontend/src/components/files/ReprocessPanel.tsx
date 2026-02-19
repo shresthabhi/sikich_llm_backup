@@ -8,15 +8,17 @@ import Badge from "@/components/ui/Badge";
 import { Spinner } from "@/components/ui/Badge";
 
 const PROCESS_OPTIONS = [
-  { value: "summarization", label: "Summaries (short + long)" },
-  { value: "entity_extraction", label: "Entity Extraction + Client Name" },
-  { value: "graph_population", label: "Graph Population" },
+  { value: "summarization",            label: "Summaries (short + long)",             version: "v2"     },
+  { value: "entity_extraction",        label: "Entity Extraction + Client Name",       version: "v2"     },
+  { value: "graph_population",         label: "Graph Population (structured)",         version: "v2"        },
+  { value: "dynamic_graph_extraction", label: "Dynamic Graph Extraction (LLM entities)", version: "v1"             },
+  { value: "chunking",                 label: "Re-chunk with SmartChunker",            version: "v2_smart_headers"  },
 ];
 
 export default function ReprocessPanel() {
   const [open, setOpen] = useState(false);
-  const [processName, setProcessName] = useState("summarization");
-  const [targetVersion, setTargetVersion] = useState("v2");
+  const [processName, setProcessName] = useState(PROCESS_OPTIONS[0].value);
+  const [targetVersion, setTargetVersion] = useState(PROCESS_OPTIONS[0].version);
   const [result, setResult] = useState<ReprocessResult | null>(null);
   const [error, setError] = useState("");
   const selectedHashes = useFileStore((s) => s.selectedHashes);
@@ -79,7 +81,11 @@ export default function ReprocessPanel() {
                 label="Process"
                 options={PROCESS_OPTIONS}
                 value={processName}
-                onChange={(e) => setProcessName(e.target.value)}
+                onChange={(e) => {
+                  const selected = PROCESS_OPTIONS.find((o) => o.value === e.target.value);
+                  setProcessName(e.target.value);
+                  if (selected) setTargetVersion(selected.version);
+                }}
               />
             </div>
             <div className="flex-1">
