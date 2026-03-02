@@ -15,7 +15,7 @@ router = APIRouter(prefix="/query", tags=["query"])
 def query(body: QueryRequest):
     """Simple RAG query: similarity search + LLM answer generation."""
     orch = get_orchestrator()
-    answer, sources = orch.ask(body.question)
+    answer, sources = orch.query_service.ask(body.question, anonymized_only=body.anonymized)
     return APIResponse.ok(QueryResult(answer=answer, sources=sources).model_dump())
 
 
@@ -23,9 +23,10 @@ def query(body: QueryRequest):
 def query_agent(body: QueryRequest):
     """Agent-based multi-step RAG query (LangGraph agent with tool use)."""
     orch = get_orchestrator()
-    answer, sources = orch.ask_agent(
+    answer, sources = orch.query_service.ask_agent(
         body.question,
         chat_history=body.chat_history,
+        anonymized_only=body.anonymized,
     )
     return APIResponse.ok(QueryResult(answer=answer, sources=sources).model_dump())
 
@@ -44,7 +45,7 @@ def query_stream(body: QueryRequest):
 
     def event_generator():
         try:
-            for token, sources in orch.query_service.ask_stream(body.question):
+            for token, sources in orch.query_service.ask_stream(body.question, anonymized_only=body.anonymized):
                 if token is not None:
                     yield f"data: {json.dumps({'token': token})}\n\n"
                 if sources is not None:
@@ -69,7 +70,8 @@ def query_agent_stream(body: QueryRequest):
     def event_generator():
         try:
             for token, sources, step in orch.query_service.ask_agent_stream(
-                body.question, chat_history=body.chat_history, trace_level=trace_level
+                body.question, chat_history=body.chat_history, trace_level=trace_level,
+                anonymized_only=body.anonymized,
             ):
                 if step is not None:
                     yield f"data: {json.dumps({'step': step.to_dict(trace_level)})}\n\n"

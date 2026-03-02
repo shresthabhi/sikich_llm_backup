@@ -4,8 +4,11 @@ Enhanced Azure RAG Orchestrator (Refactored)
 
 from typing import Any, List, Dict, Tuple, Optional
 from azure.search.documents import SearchClient
+from azure.search.documents.indexes import SearchIndexClient
+from azure.search.documents.indexes.models import SearchField, SearchFieldDataType
 from azure.core.credentials import AzureKeyCredential
 from azure.storage.blob import BlobServiceClient
+from azure.data.tables import TableServiceClient
 from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -32,6 +35,7 @@ from .repositories.metadata_manager import FileMetadataManager
 from .processing.file_processor import MultiFormatProcessor
 from .processing.deduplication import DeduplicationService
 from .processing.chunker import SmartChunker
+from .processing.anonymizer import AnonymizationService
 from .utils.logger import setup_logger
 
 
@@ -73,6 +77,9 @@ class EnhancedAzureRAGOrchestrator:
             credential=AzureKeyCredential(self.settings.azure_search_key),
         )
 
+        # Ensure 'is_anonymized' filterable field exists in the search index
+        self._ensure_anonymization_index_field()
+
         # Initialize blob storage client
         self.blob_service = BlobServiceClient.from_connection_string(
             self.settings.azure_storage_connection_string
@@ -86,6 +93,23 @@ class EnhancedAzureRAGOrchestrator:
         )
         self.file_processor = MultiFormatProcessor()
         self.dedup_service = DeduplicationService(self.metadata_manager)
+
+        # Initialize anonymization service (optional)
+        self.anonymizer = None
+        self._current_anonymized_mode = False  # per-request flag for agent tools
+        if self.settings.anonymization_enabled:
+            try:
+                table_service = TableServiceClient.from_connection_string(
+                    self.settings.azure_storage_connection_string,
+                )
+                self.anonymizer = AnonymizationService(
+                    table_service_client=table_service,
+                    known_names_table=self.settings.known_names_table,
+                    spacy_model=self.settings.spacy_model,
+                )
+                self.logger.info("AnonymizationService initialized")
+            except Exception as e:
+                self.logger.warning(f"Failed to initialize AnonymizationService: {e}")
 
         # Initialize repositories
         self.metadata_repo = AzureTableMetadataRepository(
@@ -126,6 +150,7 @@ class EnhancedAzureRAGOrchestrator:
             llm_provider=self.llm_provider,
             graph_repo=self.graph_repo,
             search_client=self.search_client,
+            anonymizer=self.anonymizer,
         )
 
         self.query_service = QueryService(
@@ -179,6 +204,29 @@ class EnhancedAzureRAGOrchestrator:
     # =========================================================================
     # PRIVATE HELPERS
     # =========================================================================
+
+    def _ensure_anonymization_index_field(self) -> None:
+        """Add 'is_anonymized' filterable field to the Azure AI Search index if missing."""
+        try:
+            index_client = SearchIndexClient(
+                endpoint=self.settings.azure_search_endpoint,
+                credential=AzureKeyCredential(self.settings.azure_search_key),
+            )
+            index = index_client.get_index(self.settings.azure_search_index_name)
+            existing_names = {f.name for f in index.fields}
+            if "is_anonymized" not in existing_names:
+                index.fields.append(SearchField(
+                    name="is_anonymized",
+                    type=SearchFieldDataType.String,
+                    filterable=True,
+                    searchable=False,
+                ))
+                index_client.create_or_update_index(index)
+                self.logger.info("Added 'is_anonymized' field to search index")
+            else:
+                self.logger.debug("'is_anonymized' field already exists in search index")
+        except Exception as e:
+            self.logger.warning(f"Could not ensure 'is_anonymized' index field: {e}")
 
     def _build_advanced_retriever(self) -> AdvancedRetriever:
         """Build the AdvancedRetriever based on current settings."""

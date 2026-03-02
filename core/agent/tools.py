@@ -143,13 +143,16 @@ def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None, 
     to override k and return up to 20 results for maximum coverage.
     """
     orchestrator = get_orchestrator()
+    anonymized_only = getattr(orchestrator, '_current_anonymized_mode', False)
 
     # exhaustive mode overrides k for maximum coverage
     effective_k = 20 if exhaustive else k
 
     # Use advanced retriever if available (hybrid search + optional reranking)
     if hasattr(orchestrator, 'advanced_retriever') and orchestrator.advanced_retriever:
-        docs = orchestrator.advanced_retriever.retrieve(query, k=effective_k, file_filter=file_filter)
+        docs = orchestrator.advanced_retriever.retrieve(
+            query, k=effective_k, file_filter=file_filter, anonymized_only=anonymized_only,
+        )
         file_filter = None  # already applied inside retrieve()
     else:
         docs = orchestrator.vector_store.similarity_search(query, k=effective_k)
@@ -158,12 +161,14 @@ def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None, 
     if file_filter:
         docs = [d for d in docs if file_filter.lower() in d.metadata.get('original_filename', '').lower()]
 
-    # Format results
+    # Format results (suppress view_url in anonymized mode)
     results = []
     for doc in docs:
         file_hash = doc.metadata.get('file_hash', '')
         page = doc.metadata.get('page', None)
-        view_url = orchestrator.get_document_view_url(file_hash, page=page) if file_hash else None
+        view_url = None
+        if file_hash and not anonymized_only:
+            view_url = orchestrator.get_document_view_url(file_hash, page=page)
 
         results.append({
             'filename': doc.metadata.get('original_filename', 'Unknown'),
@@ -240,8 +245,11 @@ def get_file_info(filename: Optional[str] = None, file_hash: Optional[str] = Non
     if not target_file:
         return {'error': f'File not found: {filename or file_hash}'}
 
-    # Generate view URL
-    view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+    # Generate view URL (suppress in anonymized mode)
+    anonymized_only = getattr(orchestrator, '_current_anonymized_mode', False)
+    view_url = None
+    if not anonymized_only:
+        view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
 
     return {
         'filename': target_file.get('original_filename', 'Unknown'),
@@ -272,6 +280,7 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
     differences, or finding common themes.
     """
     orchestrator = get_orchestrator()
+    anonymized_only = getattr(orchestrator, '_current_anonymized_mode', False)
 
     # Search for relevant content in each specified file
     comparison_results = {}
@@ -298,10 +307,12 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
                 'chunk_count': len(file_docs)
             }
 
-            # Add to sources
+            # Add to sources (suppress view_url in anonymized mode)
             for doc in file_docs:
                 page = doc.metadata.get('page', None)
-                view_url = orchestrator.get_document_view_url(file_hash, page=page) if file_hash else None
+                view_url = None
+                if file_hash and not anonymized_only:
+                    view_url = orchestrator.get_document_view_url(file_hash, page=page)
                 all_sources.append({
                     'filename': doc.metadata.get('original_filename', 'Unknown'),
                     'page': page if page is not None else 'N/A',
@@ -456,8 +467,11 @@ Key Points:"""
     # Generate summary using LLM
     response = orchestrator.llm.invoke(prompt)
 
-    # Get view URL
-    view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+    # Get view URL (suppress in anonymized mode)
+    anonymized_only = getattr(orchestrator, '_current_anonymized_mode', False)
+    view_url = None
+    if not anonymized_only:
+        view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
 
     return {
         'filename': target_file.get('original_filename'),
@@ -669,8 +683,11 @@ Return ONLY the JSON object, no explanation or markdown formatting."""
     except json.JSONDecodeError:
         extracted = {"raw_extraction": response.content}
 
-    # Get view URL
-    view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+    # Get view URL (suppress in anonymized mode)
+    anonymized_only = getattr(orchestrator, '_current_anonymized_mode', False)
+    view_url = None
+    if not anonymized_only:
+        view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
 
     return {
         'filename': target_file.get('original_filename'),

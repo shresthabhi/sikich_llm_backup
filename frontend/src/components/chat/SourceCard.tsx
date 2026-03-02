@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { SourceItem } from "@/types/api";
+import { useChatStore } from "@/stores/chatStore";
 
 function escapeRegex(str: string) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -32,6 +33,7 @@ export default function SourceCard({
   query?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { anonymizedMode } = useChatStore();
 
   return (
     <div className="rounded-lg border bg-gray-50 text-sm">
@@ -62,7 +64,7 @@ export default function SourceCard({
               {highlightTerms(source.snippet, query)}
             </p>
           )}
-          {source.view_url && (
+          {source.view_url && !anonymizedMode && (
             <a
               href={source.view_url}
               target="_blank"

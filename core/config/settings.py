@@ -55,6 +55,11 @@ class Settings:
         self.cosmos_gremlin_database = os.getenv("COSMOS_GREMLIN_DATABASE", "sikich-graph-db")
         self.cosmos_gremlin_graph = os.getenv("COSMOS_GREMLIN_GRAPH", "documents")
 
+        # Anonymization
+        self.anonymization_enabled = os.getenv("ANONYMIZATION_ENABLED", "true").lower() == "true"
+        self.spacy_model = os.getenv("SPACY_MODEL", "en_core_web_lg")
+        self.known_names_table = os.getenv("KNOWN_NAMES_TABLE", "knownclientnames")
+
         # Advanced Retrieval Configuration
         self.retrieval_query_rewriting_enabled = os.getenv("RETRIEVAL_QUERY_REWRITING_ENABLED", "false").lower() == "true"
         self.retrieval_hybrid_search_enabled = os.getenv("RETRIEVAL_HYBRID_SEARCH_ENABLED", "true").lower() == "true"

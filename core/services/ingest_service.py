@@ -16,6 +16,7 @@ from ..repositories import MetadataRepository, BlobRepository
 from ..repositories.graph_repository import GraphRepository
 from ..processing.file_processor import MultiFormatProcessor
 from ..processing.deduplication import DeduplicationService
+from ..processing.anonymizer import AnonymizationService
 
 
 class IngestService(BaseService):
@@ -42,6 +43,7 @@ class IngestService(BaseService):
         llm_provider: LLMProvider,
         graph_repo: Optional[GraphRepository] = None,
         search_client: Optional[Any] = None,
+        anonymizer: Optional[AnonymizationService] = None,
     ):
         """
         Initialize ingest service with dependencies.
@@ -55,6 +57,7 @@ class IngestService(BaseService):
             dedup_service: Deduplication service
             llm_provider: The centralized LLM provider
             graph_repo: Optional Cosmos DB Gremlin graph repository
+            anonymizer: Optional AnonymizationService for dual-version ingestion
         """
         super().__init__("ingest_service")
 
@@ -67,6 +70,7 @@ class IngestService(BaseService):
         self.llm_provider = llm_provider
         self.graph_repo = graph_repo
         self.search_client = search_client
+        self.anonymizer = anonymizer
 
     def ingest_and_index(
         self,
@@ -214,21 +218,71 @@ class IngestService(BaseService):
             self.blob_repo.upload(file.getvalue(), blob_name)
             _cb("upload", "done", f"{len(file.getvalue()) // 1024} KB uploaded")
 
-            # 4. Add metadata to chunks
+            # 3.5. Anonymization (if enabled)
+            anon_blob_name = ""
+            anon_chunk_ids = []
+            anon_stats = {}
+
+            if self.anonymizer:
+                _cb("anonymize", "start", "Anonymizing document")
+
+                # Quick client name extraction (1 fast LLM call)
+                client_name = self._quick_extract_client_name(documents)
+
+                # Run 4-layer anonymization
+                anon_documents, anon_stats = self.anonymizer.anonymize_documents(
+                    documents,
+                    file_client_name=client_name,
+                    source_file_hash=file_hash,
+                )
+
+                # Upload anonymized blob
+                anon_blob_name = f"{file_hash}_anon_{file.name}"
+                anon_text = "\n\n".join([d.page_content for d in anon_documents])
+                self.blob_repo.upload(anon_text.encode("utf-8"), anon_blob_name, "text/plain")
+
+                _cb("anonymize", "done",
+                    f"Redacted {anon_stats.get('client_names_redacted', 0)} names, "
+                    f"{anon_stats.get('financial_values_redacted', 0)} financial values")
+            else:
+                anon_documents = []
+
+            # 4. Add metadata to chunks (ORIGINAL)
             chunk_ids = []
             for doc in documents:
                 doc_id = str(uuid.uuid4())
                 doc.metadata.update({
                     'document_id': doc_id, 'file_hash': file_hash,
-                    'original_filename': file.name, 'upload_timestamp': datetime.utcnow().isoformat()
+                    'original_filename': file.name, 'upload_timestamp': datetime.utcnow().isoformat(),
+                    'is_anonymized': 'false',
                 })
                 chunk_ids.append(doc_id)
 
-            # 5. Chunk and index
+            # 5. Chunk and index ORIGINAL
             _cb("chunk", "start", "Chunking & indexing")
             chunks = self.text_splitter.split_documents(documents)
+            for chunk in chunks:
+                chunk.metadata['is_anonymized'] = 'false'
             self.vector_store.add_documents(chunks)
             _cb("chunk", "done", f"{len(chunks)} chunks indexed")
+
+            # 5.5. Chunk and index ANONYMIZED version
+            if self.anonymizer and anon_documents:
+                for doc in anon_documents:
+                    doc_id = str(uuid.uuid4())
+                    doc.metadata.update({
+                        'document_id': doc_id, 'file_hash': file_hash,
+                        'original_filename': file.name,
+                        'upload_timestamp': datetime.utcnow().isoformat(),
+                        'is_anonymized': 'true',
+                    })
+                    anon_chunk_ids.append(doc_id)
+
+                anon_chunks = self.text_splitter.split_documents(anon_documents)
+                for chunk in anon_chunks:
+                    chunk.metadata['is_anonymized'] = 'true'
+                self.vector_store.add_documents(anon_chunks)
+                self.logger.info(f"Indexed {len(anon_chunks)} anonymized chunks for {file_hash[:8]}")
 
             # 6. Prepare metadata object
             file_metadata = FileMetadata(
@@ -241,7 +295,10 @@ class IngestService(BaseService):
                 chunk_ids=chunk_ids,
                 status='indexed',
                 upload_timestamp=datetime.utcnow().isoformat(),
-                processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"}
+                processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"},
+                anonymized_blob_name=anon_blob_name,
+                anonymized_chunk_ids=anon_chunk_ids,
+                anonymization_stats=anon_stats,
             )
 
             # 7. Enrichment Steps
@@ -293,6 +350,21 @@ class IngestService(BaseService):
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
+
+    def _quick_extract_client_name(self, documents: list) -> Optional[str]:
+        """Single fast LLM call on first 2000 chars to get client name for anonymization."""
+        try:
+            text = " ".join([d.page_content for d in documents])[:2000]
+            fast_llm = self.llm_provider.get_llm("fast")
+            prompt = (
+                "Extract ONLY the client/company name (not the service provider). "
+                "Return just the name, nothing else. If none found, return 'UNKNOWN'.\n\n" + text
+            )
+            result = fast_llm.invoke(prompt).content.strip().strip('"\'')
+            return result if result and result != "UNKNOWN" else None
+        except Exception as e:
+            self.logger.warning(f"Quick client name extraction failed: {e}")
+            return None
 
     def _retrieve_chunks_for_file(self, file_hash: str, filename: str, min_chunks: int = 3) -> list:
         """Retrieve chunks for a specific file using multiple search strategies.

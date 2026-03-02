@@ -36,6 +36,11 @@ class FileMetadata(BaseModel):
     custom_fields: Dict[str, Any] = Field(default_factory=dict)
     processing_versions: Dict[str, str] = Field(default_factory=dict)
 
+    # --- Anonymization fields ------------------------------------------------
+    anonymized_blob_name: str = ""
+    anonymized_chunk_ids: List[str] = Field(default_factory=list)
+    anonymization_stats: Dict[str, Any] = Field(default_factory=dict)
+
     # --- Generated-document fields -----------------------------------------
     document_id: str = ""
     template_id: str = ""
@@ -74,6 +79,10 @@ class FileMetadata(BaseModel):
             "extracted_entities": json.dumps(self.extracted_entities),
             "custom_fields": json.dumps(self.custom_fields),
             "processing_versions": json.dumps(self.processing_versions),
+            # Anonymization fields
+            "anonymized_blob_name": self.anonymized_blob_name,
+            "anonymized_chunk_ids": json.dumps(self.anonymized_chunk_ids),
+            "anonymization_stats": json.dumps(self.anonymization_stats),
             # Generated-document fields
             "document_id": self.document_id,
             "template_id": self.template_id,
@@ -119,6 +128,9 @@ class FileMetadata(BaseModel):
             extracted_entities=_safe_json_loads(entity.get("extracted_entities"), {}),
             custom_fields=_safe_json_loads(entity.get("custom_fields"), {}),
             processing_versions=_safe_json_loads(entity.get("processing_versions"), {}),
+            anonymized_blob_name=entity.get("anonymized_blob_name", ""),
+            anonymized_chunk_ids=_safe_json_loads(entity.get("anonymized_chunk_ids"), []),
+            anonymization_stats=_safe_json_loads(entity.get("anonymization_stats"), {}),
             document_id=entity.get("document_id", ""),
             template_id=entity.get("template_id", ""),
             generation_date=entity.get("generation_date", ""),

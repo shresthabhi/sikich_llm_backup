@@ -12,6 +12,7 @@ class QueryRequest(BaseModel):
     tags: Optional[List[str]] = None
     top_k: Optional[int] = Field(None, ge=1, le=20)
     chat_history: Optional[List[Dict[str, str]]] = None
+    anonymized: bool = False
 
 
 class SourceItem(BaseModel):

@@ -117,6 +117,7 @@ export interface QueryRequest {
   tags?: string[];
   top_k?: number;
   chat_history?: Array<{ role: string; content: string }>;
+  anonymized?: boolean;
 }
 
 export interface SourceItem {
@@ -158,6 +159,7 @@ export type UploadStepId =
   | "hash"
   | "extract"
   | "upload"
+  | "anonymize"
   | "chunk"
   | "summary"
   | "entities"
