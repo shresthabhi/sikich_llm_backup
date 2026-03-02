@@ -9,7 +9,7 @@ from .tools import (
     BASE_TOOLS,
     TOOL_GROUPS,
 )
-from .agent_executor import RAGAgent
+from .agent_executor import RAGAgent, AgentStep
 from .prompts import AGENT_SYSTEM_PROMPT, build_prompt
 from .query_classifier import classify_query
 
@@ -22,6 +22,7 @@ __all__ = [
     'BASE_TOOLS',
     'TOOL_GROUPS',
     'RAGAgent',
+    'AgentStep',
     'AGENT_SYSTEM_PROMPT',
     'build_prompt',
     'classify_query',

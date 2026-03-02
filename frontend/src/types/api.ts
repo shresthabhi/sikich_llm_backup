@@ -203,6 +203,30 @@ export interface UploadEventHandler {
   onSummary: (processed: number, skipped: number, failed: number) => void;
 }
 
+/* ── Agent Observability ──────────────────────────────── */
+
+export type AgentStepType =
+  | "classification"
+  | "tool_call"
+  | "tool_result"
+  | "thinking"
+  | "error";
+
+export interface AgentStep {
+  type: AgentStepType;
+  timestamp: number;
+  categories?: string[];
+  tools_selected?: string[];
+  tool_name?: string;
+  tool_args?: Record<string, unknown>;
+  tool_call_index?: number;
+  result_summary?: string;
+  result_full?: string;
+  duration_ms?: number;
+  thinking_text?: string;
+  error_message?: string;
+}
+
 /* ── Chat ─────────────────────────────────────────────── */
 
 export interface ChatMessage {
@@ -210,5 +234,6 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   sources?: SourceItem[];
+  steps?: AgentStep[];
   timestamp: number;
 }

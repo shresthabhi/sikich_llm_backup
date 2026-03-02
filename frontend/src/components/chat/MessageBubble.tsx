@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ChatMessage } from "@/types/api";
 import SourceCard from "./SourceCard";
 import MarkdownRenderer from "./MarkdownRenderer";
+import AgentSteps from "./AgentSteps";
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -72,7 +73,15 @@ export default function MessageBubble({ message, isStreaming = false, userQuery 
               {message.content}
             </div>
           ) : (
-            <MarkdownRenderer content={message.content} isStreaming={isStreaming} />
+            <>
+              {message.steps && message.steps.length > 0 && (
+                <AgentSteps
+                  steps={message.steps}
+                  isStreaming={isStreaming && !message.content}
+                />
+              )}
+              <MarkdownRenderer content={message.content} isStreaming={isStreaming} />
+            </>
           )}
 
           {!isUser && message.sources && message.sources.length > 0 && (

@@ -62,14 +62,17 @@ def query_stream(body: QueryRequest):
 
 @router.post("/agent/stream")
 def query_agent_stream(body: QueryRequest):
-    """Streaming agent RAG query via SSE."""
+    """Streaming agent RAG query via SSE with real-time step events."""
     orch = get_orchestrator()
+    trace_level = getattr(orch.settings, "agent_trace_level", "full")
 
     def event_generator():
         try:
-            for token, sources in orch.query_service.ask_agent_stream(
-                body.question, chat_history=body.chat_history
+            for token, sources, step in orch.query_service.ask_agent_stream(
+                body.question, chat_history=body.chat_history, trace_level=trace_level
             ):
+                if step is not None:
+                    yield f"data: {json.dumps({'step': step.to_dict(trace_level)})}\n\n"
                 if token is not None:
                     yield f"data: {json.dumps({'token': token})}\n\n"
                 if sources is not None:

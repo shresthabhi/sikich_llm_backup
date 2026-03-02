@@ -1,5 +1,5 @@
 import { apiFetch } from "./client";
-import type { QueryRequest, QueryResult, SourceItem } from "@/types/api";
+import type { QueryRequest, QueryResult, SourceItem, AgentStep } from "@/types/api";
 
 export function postQuery(req: QueryRequest): Promise<QueryResult> {
   return apiFetch<QueryResult>("/query", {
@@ -23,6 +23,7 @@ export async function streamQuery(
   onSources: (sources: SourceItem[]) => void,
   onError: (err: string) => void,
   signal?: AbortSignal,
+  onStep?: (step: AgentStep) => void,
 ): Promise<void> {
   const endpoint = agentMode ? "/api/query/agent/stream" : "/api/query/stream";
 
@@ -62,6 +63,7 @@ export async function streamQuery(
 
       try {
         const parsed = JSON.parse(data);
+        if (parsed.step && onStep) onStep(parsed.step);
         if (parsed.token) onToken(parsed.token);
         if (parsed.sources) onSources(parsed.sources);
         if (parsed.error) onError(parsed.error);

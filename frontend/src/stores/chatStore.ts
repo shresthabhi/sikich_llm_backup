@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ChatMessage, SourceItem } from "@/types/api";
+import type { ChatMessage, SourceItem, AgentStep } from "@/types/api";
 
 interface ChatState {
   messages: ChatMessage[];
@@ -16,6 +16,8 @@ interface ChatState {
   appendToken: (id: string, token: string) => void;
   /** Finalize a streaming message with sources. */
   finalizeStream: (id: string, sources?: SourceItem[]) => void;
+  /** Append an agent step to a streaming message. */
+  addStep: (id: string, step: AgentStep) => void;
   setLoading: (v: boolean) => void;
   setAbortController: (ctrl: AbortController | null) => void;
   /** Abort the in-flight stream and clear the controller. */
@@ -78,6 +80,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => ({
       messages: s.messages.map((m) =>
         m.id === id ? { ...m, sources } : m,
+      ),
+    })),
+
+  addStep: (id, step) =>
+    set((s) => ({
+      messages: s.messages.map((m) =>
+        m.id === id ? { ...m, steps: [...(m.steps ?? []), step] } : m,
       ),
     })),
 

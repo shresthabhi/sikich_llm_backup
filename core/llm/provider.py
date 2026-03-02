@@ -26,7 +26,8 @@ class LLMProvider:
             api_version=settings.azure_openai_api_version,
             azure_endpoint=settings.azure_openai_endpoint,
             api_key=settings.azure_openai_api_key,
-            temperature=settings.llm_temperature
+            temperature=settings.llm_temperature,
+            streaming=True,
         )
 
         # Initialize the "fast" model (e.g., GPT-3.5-Turbo) for simpler tasks

@@ -1,7 +1,13 @@
 """LangGraph-based RAG Agent with multi-step reasoning"""
 
-from typing import TypedDict, Annotated, List, Dict, Any, Sequence
+import time
+import threading
+from dataclasses import dataclass, field
+from queue import Queue
+from typing import TypedDict, Annotated, List, Dict, Any, Sequence, Generator
+
 import operator
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, ToolMessage, SystemMessage
 from langchain_openai import AzureChatOpenAI
 from langgraph.graph import StateGraph, END
@@ -11,6 +17,98 @@ from .tools import ALL_TOOLS, set_orchestrator, TOOL_GROUPS
 from .prompts import AGENT_SYSTEM_PROMPT, build_prompt
 from .query_classifier import classify_query
 from ..utils.logger import setup_logger
+
+
+# =============================================================================
+# Agent Step Data Model
+# =============================================================================
+
+@dataclass
+class AgentStep:
+    """Represents a single observable step during agent execution."""
+    type: str  # "classification" | "tool_call" | "tool_result" | "thinking" | "error"
+    timestamp: float = field(default_factory=time.time)
+    categories: list = field(default_factory=list)
+    tools_selected: list = field(default_factory=list)
+    tool_name: str | None = None
+    tool_args: dict | None = None
+    tool_call_index: int | None = None
+    result_summary: str | None = None
+    result_full: str | None = None
+    duration_ms: int | None = None
+    thinking_text: str | None = None
+    error_message: str | None = None
+
+    def to_dict(self, trace_level: str = "full") -> dict:
+        """Serialize, filtering fields by trace_level."""
+        d: dict = {"type": self.type, "timestamp": self.timestamp}
+        if self.type == "classification":
+            d["categories"] = self.categories
+            if trace_level == "full":
+                d["tools_selected"] = self.tools_selected
+        elif self.type == "tool_call":
+            d["tool_name"] = self.tool_name
+            d["tool_call_index"] = self.tool_call_index
+            if trace_level == "full":
+                d["tool_args"] = self.tool_args
+        elif self.type == "tool_result":
+            d["tool_name"] = self.tool_name
+            d["result_summary"] = self.result_summary
+            d["duration_ms"] = self.duration_ms
+            if trace_level == "full":
+                d["result_full"] = self.result_full
+        elif self.type == "thinking":
+            d["thinking_text"] = self.thinking_text
+        elif self.type == "error":
+            d["error_message"] = self.error_message
+        return d
+
+
+# =============================================================================
+# Agent Stream Callback Handler
+# =============================================================================
+
+class AgentStreamHandler(BaseCallbackHandler):
+    """Pushes LLM tokens and tool events to a Queue for real-time streaming."""
+
+    def __init__(self, queue: Queue, trace_level: str):
+        self.queue = queue
+        self.trace_level = trace_level
+        self.tool_call_counter = 0
+        self._tool_start_times: dict[str, float] = {}
+
+    def on_llm_new_token(self, token: str, **kwargs) -> None:
+        """Real token from LLM — push immediately."""
+        if token:
+            self.queue.put(("token", token))
+
+    def on_tool_start(self, serialized: dict, input_str: str, **kwargs) -> None:
+        self.tool_call_counter += 1
+        tool_name = serialized.get("name", "unknown")
+        self._tool_start_times[tool_name] = time.time()
+        if self.trace_level != "none":
+            step = AgentStep(
+                type="tool_call",
+                tool_name=tool_name,
+                tool_args=kwargs.get("inputs") if self.trace_level == "full" else None,
+                tool_call_index=self.tool_call_counter,
+            )
+            self.queue.put(("step", step))
+
+    def on_tool_end(self, output, **kwargs) -> None:
+        tool_name = kwargs.get("name", "unknown")
+        start = self._tool_start_times.pop(tool_name, None)
+        duration = int((time.time() - start) * 1000) if start else None
+        output_str = str(output)[:5000]
+        if self.trace_level != "none":
+            step = AgentStep(
+                type="tool_result",
+                tool_name=tool_name,
+                result_summary=output_str[:200] + ("..." if len(output_str) > 200 else ""),
+                result_full=output_str if self.trace_level == "full" else None,
+                duration_ms=duration,
+            )
+            self.queue.put(("step", step))
 
 
 # =============================================================================
@@ -104,12 +202,13 @@ class RAGAgent:
 
         return compiled
 
-    def _agent_node(self, state: AgentState) -> Dict[str, Any]:
+    def _agent_node(self, state: AgentState, config=None) -> Dict[str, Any]:
         """
         Agent node that decides whether to use tools or respond.
 
         Args:
             state: Current agent state
+            config: Optional RunnableConfig (carries callbacks for streaming)
 
         Returns:
             Updated state with new messages
@@ -124,7 +223,8 @@ class RAGAgent:
             messages = [SystemMessage(content=self._current_prompt)] + list(messages)
 
         # Invoke LLM with tools (may be a subset via dynamic selection)
-        response = self._current_llm_with_tools.invoke(messages)
+        # Pass config to propagate callbacks (enables real token streaming)
+        response = self._current_llm_with_tools.invoke(messages, config=config)
 
         self.logger.debug(f"LLM response: has_tool_calls={bool(response.tool_calls)}")
 
@@ -242,6 +342,116 @@ class RAGAgent:
         self.logger.info(f"Agent completed. Response length: {len(answer)}, Sources: {len(sources)}")
 
         return answer, sources
+
+    def invoke_with_steps(
+        self, query: str, chat_history: List[Dict[str, Any]] = None, trace_level: str = "full"
+    ) -> Generator:
+        """Execute agent, yielding AgentStep and token events in real-time.
+
+        Yields:
+            AgentStep instances, ("token", str) tuples, or ("sources", list) tuples.
+        """
+        self.logger.info(f"Agent invoke_with_steps started for: {query[:100]}...")
+
+        # --- Dynamic tool selection (same logic as invoke()) ---
+        categories = []
+        tool_names = []
+        try:
+            categories = classify_query(query)
+            self.logger.info(f"Query classified as: {categories}")
+
+            selected_tools: list = []
+            seen_tool_ids: set = set()
+            for cat in categories:
+                for t in TOOL_GROUPS.get(cat, TOOL_GROUPS["search"]):
+                    if id(t) not in seen_tool_ids:
+                        seen_tool_ids.add(id(t))
+                        selected_tools.append(t)
+
+            tool_names = [t.name for t in selected_tools]
+            self.logger.info(
+                f"Dynamic tool selection: {len(selected_tools)} tools "
+                f"({', '.join(tool_names)})"
+            )
+
+            self._current_prompt = build_prompt(categories, tool_names)
+            self._current_llm_with_tools = self.llm.bind_tools(selected_tools)
+        except Exception as e:
+            self.logger.warning(
+                f"Dynamic tool selection failed, falling back to all tools: {e}"
+            )
+            self._current_prompt = AGENT_SYSTEM_PROMPT
+            self._current_llm_with_tools = self.llm_with_tools
+
+        # Yield classification step
+        if trace_level != "none":
+            yield AgentStep(
+                type="classification",
+                categories=categories,
+                tools_selected=tool_names,
+            )
+
+        # Build messages with conversation history (same as invoke())
+        messages = []
+        if chat_history:
+            recent_history = chat_history[-10:]
+            for msg in recent_history:
+                if msg.get("role") == "user":
+                    messages.append(HumanMessage(content=msg.get("content", "")))
+                elif msg.get("role") == "assistant":
+                    messages.append(AIMessage(content=msg.get("content", "")))
+        messages.append(HumanMessage(content=query))
+
+        initial_state = {
+            "messages": messages,
+            "tool_calls_count": 0,
+            "sources": [],
+        }
+
+        # Set up Queue + callback handler
+        q: Queue = Queue()
+        handler = AgentStreamHandler(q, trace_level)
+        result_holder: dict = {"answer": None, "sources": None, "error": None}
+
+        def run_graph():
+            try:
+                final_state = self.graph.invoke(
+                    initial_state, config={"callbacks": [handler]}
+                )
+                answer, sources = self._extract_response(final_state)
+                result_holder["answer"] = answer
+                result_holder["sources"] = sources
+            except Exception as e:
+                result_holder["error"] = e
+            finally:
+                self._current_llm_with_tools = self.llm_with_tools
+                self._current_prompt = AGENT_SYSTEM_PROMPT
+                q.put(("done", None))
+
+        # Run graph in background thread, yield events from queue
+        thread = threading.Thread(target=run_graph, daemon=True)
+        thread.start()
+
+        while True:
+            event_type, data = q.get()
+            if event_type == "done":
+                break
+            elif event_type == "step":
+                self.logger.info(f"[Step] {data.type}: {data.tool_name or data.categories}")
+                yield data
+            elif event_type == "token":
+                yield ("token", data)
+
+        thread.join()
+
+        # Yield error step if the graph failed
+        if result_holder["error"]:
+            yield AgentStep(type="error", error_message=str(result_holder["error"]))
+
+        # Always yield sources at the end
+        yield ("sources", result_holder.get("sources") or [])
+
+        self.logger.info("Agent invoke_with_steps completed")
 
     def _extract_response(self, final_state: Dict[str, Any]) -> tuple[str, List[Dict[str, Any]]]:
         """

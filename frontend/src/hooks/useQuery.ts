@@ -10,6 +10,7 @@ export function useAsk() {
     startStreamingMessage,
     appendToken,
     finalizeStream,
+    addStep,
     setLoading,
     setAbortController,
     messages,
@@ -39,6 +40,7 @@ export function useAsk() {
           (sources) => finalizeStream(msgId, sources),
           (err) => appendToken(msgId, `\n\nError: ${err}`),
           ctrl.signal,
+          (step) => addStep(msgId, step),
         );
       } catch (err) {
         // User-initiated abort — silent, no error shown

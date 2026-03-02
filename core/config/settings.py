@@ -44,6 +44,11 @@ class Settings:
         # Logging Configuration
         self.log_level = os.getenv("SIKICH_LOG_LEVEL", "INFO")
 
+        # Agent observability
+        self.agent_trace_level = os.getenv("AGENT_TRACE_LEVEL", "full").lower()
+        if self.agent_trace_level not in ("full", "concise", "none"):
+            self.agent_trace_level = "full"
+
         # Azure Cosmos DB Gremlin (Graph) Configuration -- optional
         self.cosmos_gremlin_endpoint = os.getenv("COSMOS_GREMLIN_ENDPOINT")
         self.cosmos_gremlin_key = os.getenv("COSMOS_GREMLIN_KEY")

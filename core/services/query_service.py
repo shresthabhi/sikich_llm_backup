@@ -283,34 +283,31 @@ Answer (be specific, cite sections or figures when present):"""
             self.logger.error(f"Streaming ask failed: {e}", exc_info=True)
             yield (f"Error: {str(e)}", None)
 
-    def ask_agent_stream(self, query: str, chat_history=None):
-        """Stream an agent RAG query.
-
-        Runs the full agent (tool calls etc.), then streams the final answer
-        token-by-token followed by sources.
+    def ask_agent_stream(self, query: str, chat_history=None, trace_level: str = "full"):
+        """Stream agent query with real-time steps and LLM token streaming.
 
         Yields:
-            Tuples of (token, sources) -- one is always None per yield.
+            Tuples of (token, sources, step) -- exactly one is non-None per yield.
         """
-        import time
+        from ..agent.agent_executor import RAGAgent, AgentStep
 
         self._log_operation_start("ask_agent_stream", query=query[:100])
 
+        if self._agent is None:
+            self.logger.info("Initializing RAG Agent...")
+            smart_llm = self.llm_provider.get_llm("smart")
+            self._agent = RAGAgent(smart_llm, self._get_orchestrator())
+
         try:
-            # Run agent normally to get answer + sources
-            answer, sources = self.ask_agent(query, chat_history=chat_history)
-
-            # Stream the answer in word-sized chunks for a responsive feel.
-            # The small sleep forces the OS to flush each SSE event separately
-            # so the browser receives them incrementally.
-            words = answer.split(" ")
-            for i, word in enumerate(words):
-                token = word if i == 0 else " " + word
-                yield (token, None)
-                time.sleep(0.02)
-
-            yield (None, sources)
-
+            for item in self._agent.invoke_with_steps(query, chat_history, trace_level):
+                if isinstance(item, AgentStep):
+                    yield (None, None, item)
+                elif isinstance(item, tuple):
+                    event_type, data = item
+                    if event_type == "token":
+                        yield (data, None, None)
+                    elif event_type == "sources":
+                        yield (None, data, None)
         except Exception as e:
-            self.logger.error(f"Streaming agent ask failed: {e}", exc_info=True)
-            yield (f"Error: {str(e)}", None)
+            self.logger.error(f"Streaming agent failed: {e}", exc_info=True)
+            yield (f"Error: {str(e)}", None, None)
