@@ -1,13 +1,7 @@
 import { useState } from "react";
 import type { ChatMessage } from "@/types/api";
 import SourceCard from "./SourceCard";
-
-function renderMarkdown(text: string) {
-  return text
-    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, '<code class="rounded bg-gray-200 px-1 py-0.5 text-sm">$1</code>')
-    .replace(/\n/g, "<br />");
-}
+import MarkdownRenderer from "./MarkdownRenderer";
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -73,16 +67,13 @@ export default function MessageBubble({ message, isStreaming = false, userQuery 
               : "bg-white text-gray-800 border shadow-sm"
           }`}
         >
-          <div
-            className="text-sm leading-relaxed whitespace-pre-wrap break-words"
-            dangerouslySetInnerHTML={{
-              __html:
-                renderMarkdown(message.content) +
-                (isStreaming
-                  ? '<span style="display:inline-block;animation:pulse 1s cubic-bezier(0.4,0,0.6,1) infinite">|</span>'
-                  : ""),
-            }}
-          />
+          {isUser ? (
+            <div className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+              {message.content}
+            </div>
+          ) : (
+            <MarkdownRenderer content={message.content} isStreaming={isStreaming} />
+          )}
 
           {!isUser && message.sources && message.sources.length > 0 && (
             <div className="space-y-1.5 pt-2 border-t border-gray-100">

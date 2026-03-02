@@ -7,8 +7,9 @@ from langchain_openai import AzureChatOpenAI
 from langgraph.graph import StateGraph, END
 from langgraph.prebuilt import ToolNode
 
-from .tools import ALL_TOOLS, set_orchestrator
-from .prompts import AGENT_SYSTEM_PROMPT
+from .tools import ALL_TOOLS, set_orchestrator, TOOL_GROUPS
+from .prompts import AGENT_SYSTEM_PROMPT, build_prompt
+from .query_classifier import classify_query
 from ..utils.logger import setup_logger
 
 
@@ -58,8 +59,12 @@ class RAGAgent:
         # Set orchestrator for tools to use
         set_orchestrator(orchestrator)
 
-        # Bind tools to LLM
+        # Bind tools to LLM (default: all tools)
         self.llm_with_tools = llm.bind_tools(ALL_TOOLS)
+
+        # Per-invocation overrides (swapped in invoke(), restored in finally)
+        self._current_llm_with_tools = self.llm_with_tools
+        self._current_prompt = AGENT_SYSTEM_PROMPT
 
         # Build the agent graph
         self.graph = self._build_graph()
@@ -116,10 +121,10 @@ class RAGAgent:
 
         # Add system message if this is the first call
         if not any(isinstance(m, SystemMessage) for m in messages):
-            messages = [SystemMessage(content=AGENT_SYSTEM_PROMPT)] + list(messages)
+            messages = [SystemMessage(content=self._current_prompt)] + list(messages)
 
-        # Invoke LLM with tools
-        response = self.llm_with_tools.invoke(messages)
+        # Invoke LLM with tools (may be a subset via dynamic selection)
+        response = self._current_llm_with_tools.invoke(messages)
 
         self.logger.debug(f"LLM response: has_tool_calls={bool(response.tool_calls)}")
 
@@ -166,6 +171,36 @@ class RAGAgent:
         """
         self.logger.info(f"Agent invoked with query: {query[:100]}...")
 
+        # --- Dynamic tool selection ---
+        try:
+            categories = classify_query(query)
+            self.logger.info(f"Query classified as: {categories}")
+
+            # Union tool sets for all matched categories (deduplicated, order-preserving)
+            selected_tools: list = []
+            seen_tool_ids: set = set()
+            for cat in categories:
+                for t in TOOL_GROUPS.get(cat, TOOL_GROUPS["search"]):
+                    if id(t) not in seen_tool_ids:
+                        seen_tool_ids.add(id(t))
+                        selected_tools.append(t)
+
+            tool_names = [t.name for t in selected_tools]
+            self.logger.info(
+                f"Dynamic tool selection: {len(selected_tools)} tools "
+                f"({', '.join(tool_names)})"
+            )
+
+            self._current_prompt = build_prompt(categories, tool_names)
+            self._current_llm_with_tools = self.llm.bind_tools(selected_tools)
+        except Exception as e:
+            # Fallback: full tool set + full prompt — never worse than before
+            self.logger.warning(
+                f"Dynamic tool selection failed, falling back to all tools: {e}"
+            )
+            self._current_prompt = AGENT_SYSTEM_PROMPT
+            self._current_llm_with_tools = self.llm_with_tools
+
         # Build messages with conversation history for context
         messages = []
 
@@ -196,6 +231,10 @@ class RAGAgent:
         except Exception as e:
             self.logger.error(f"Agent execution failed: {str(e)}", exc_info=True)
             return f"I encountered an error while processing your request: {str(e)}", []
+        finally:
+            # Always restore defaults so the next invocation starts clean
+            self._current_llm_with_tools = self.llm_with_tools
+            self._current_prompt = AGENT_SYSTEM_PROMPT
 
         # Extract the final response and sources
         answer, sources = self._extract_response(final_state)

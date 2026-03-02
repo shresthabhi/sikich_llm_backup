@@ -1078,3 +1078,21 @@ ALL_TOOLS = [
     find_similar_projects,
     get_collection_insights,
 ]
+
+# =============================================================================
+# Tool Groups for Dynamic Tool Selection
+# =============================================================================
+
+BASE_TOOLS = [search_documents, list_files, get_file_info, get_precomputed_summary]
+
+TOOL_GROUPS = {
+    "search":     BASE_TOOLS,
+    "compare":    BASE_TOOLS + [compare_documents, summarize_document],
+    "summary":    BASE_TOOLS + [summarize_document],
+    "generate":   BASE_TOOLS + [list_templates, generate_document,
+                                extract_sow_variables, extract_document_structure],
+    "graph":      BASE_TOOLS + [run_graph_query, get_client_overview,
+                                find_similar_projects],
+    "collection": BASE_TOOLS + [get_collection_insights],
+    "full":       ALL_TOOLS,
+}
