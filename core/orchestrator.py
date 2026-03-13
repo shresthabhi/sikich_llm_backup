@@ -36,6 +36,8 @@ from .processing.file_processor import MultiFormatProcessor
 from .processing.deduplication import DeduplicationService
 from .processing.chunker import SmartChunker
 from .processing.anonymizer import AnonymizationService
+from .processing.anonymizer_v2 import AnonymizationServiceV2
+from .services.name_list_service import NameListService
 from .utils.logger import setup_logger
 
 
@@ -94,7 +96,7 @@ class EnhancedAzureRAGOrchestrator:
         self.file_processor = MultiFormatProcessor()
         self.dedup_service = DeduplicationService(self.metadata_manager)
 
-        # Initialize anonymization service (optional)
+        # Initialize anonymization service (v1, optional — kept for backwards compat)
         self.anonymizer = None
         self._current_anonymized_mode = False  # per-request flag for agent tools
         if self.settings.anonymization_enabled:
@@ -107,9 +109,13 @@ class EnhancedAzureRAGOrchestrator:
                     known_names_table=self.settings.known_names_table,
                     spacy_model=self.settings.spacy_model,
                 )
-                self.logger.info("AnonymizationService initialized")
+                self.logger.info("AnonymizationService (v1) initialized")
             except Exception as e:
                 self.logger.warning(f"Failed to initialize AnonymizationService: {e}")
+
+        # Initialize anonymization v2 (human-in-the-loop)
+        self.anonymizer_v2 = None
+        self.name_list_service = None
 
         # Initialize repositories
         self.metadata_repo = AzureTableMetadataRepository(
@@ -198,6 +204,29 @@ class EnhancedAzureRAGOrchestrator:
                 template_manager=None,
                 document_generator=None
             )
+
+        # Initialize Anonymization V2 (human-in-the-loop name management)
+        try:
+            anon_v2 = AnonymizationServiceV2(spacy_model=self.settings.spacy_model)
+            anon_table_svc = TableServiceClient.from_connection_string(
+                self.settings.azure_storage_connection_string,
+            )
+            self.name_list_service = NameListService(
+                table_service_client=anon_table_svc,
+                redact_table_name=self.settings.redact_names_table,
+                dnr_table_name=self.settings.dnr_names_table,
+                anonymizer=anon_v2,
+                blob_repo=self.blob_repo,
+                metadata_repo=self.metadata_repo,
+                file_processor=self.file_processor,
+                llm_provider=self.llm_provider,
+            )
+            self.anonymizer_v2 = anon_v2
+            # Wire name_list_service into ingest_service for auto-discovery during upload
+            self.ingest_service.name_list_service = self.name_list_service
+            self.logger.info("Anonymization V2 + NameListService initialized")
+        except Exception as e:
+            self.logger.warning(f"Failed to initialize Anonymization V2: {e}")
 
         self.logger.info("EnhancedAzureRAGOrchestrator initialization complete")
 

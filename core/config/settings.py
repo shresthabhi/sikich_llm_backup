@@ -59,6 +59,8 @@ class Settings:
         self.anonymization_enabled = os.getenv("ANONYMIZATION_ENABLED", "true").lower() == "true"
         self.spacy_model = os.getenv("SPACY_MODEL", "en_core_web_lg")
         self.known_names_table = os.getenv("KNOWN_NAMES_TABLE", "knownclientnames")
+        self.redact_names_table = os.getenv("REDACT_NAMES_TABLE", "redactnames")
+        self.dnr_names_table = os.getenv("DNR_NAMES_TABLE", "donotredactnames")
 
         # Advanced Retrieval Configuration
         self.retrieval_query_rewriting_enabled = os.getenv("RETRIEVAL_QUERY_REWRITING_ENABLED", "false").lower() == "true"

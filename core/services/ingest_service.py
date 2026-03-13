@@ -44,21 +44,8 @@ class IngestService(BaseService):
         graph_repo: Optional[GraphRepository] = None,
         search_client: Optional[Any] = None,
         anonymizer: Optional[AnonymizationService] = None,
+        name_list_service=None,
     ):
-        """
-        Initialize ingest service with dependencies.
-
-        Args:
-            metadata_repo: Repository for file metadata operations
-            blob_repo: Repository for blob storage operations
-            vector_store: Azure AI Search vector store
-            text_splitter: Text chunking utility
-            file_processor: Multi-format document processor
-            dedup_service: Deduplication service
-            llm_provider: The centralized LLM provider
-            graph_repo: Optional Cosmos DB Gremlin graph repository
-            anonymizer: Optional AnonymizationService for dual-version ingestion
-        """
         super().__init__("ingest_service")
 
         self.metadata_repo = metadata_repo
@@ -71,6 +58,19 @@ class IngestService(BaseService):
         self.graph_repo = graph_repo
         self.search_client = search_client
         self.anonymizer = anonymizer
+        self.name_list_service = name_list_service
+
+    def _patch_anonymization_field(self, chunk_ids: list, is_anonymized: str) -> None:
+        """Patch the top-level 'is_anonymized' field on indexed chunks."""
+        if not self.search_client or not chunk_ids:
+            return
+        try:
+            batch = [{"id": cid, "is_anonymized": is_anonymized, "@search.action": "merge"} for cid in chunk_ids]
+            for i in range(0, len(batch), 500):
+                self.search_client.upload_documents(documents=batch[i:i+500])
+            self.logger.debug(f"Patched is_anonymized={is_anonymized} on {len(chunk_ids)} chunks")
+        except Exception as e:
+            self.logger.warning(f"Failed to patch is_anonymized field: {e}")
 
     def ingest_and_index(
         self,
@@ -218,35 +218,6 @@ class IngestService(BaseService):
             self.blob_repo.upload(file.getvalue(), blob_name)
             _cb("upload", "done", f"{len(file.getvalue()) // 1024} KB uploaded")
 
-            # 3.5. Anonymization (if enabled)
-            anon_blob_name = ""
-            anon_chunk_ids = []
-            anon_stats = {}
-
-            if self.anonymizer:
-                _cb("anonymize", "start", "Anonymizing document")
-
-                # Quick client name extraction (1 fast LLM call)
-                client_name = self._quick_extract_client_name(documents)
-
-                # Run 4-layer anonymization
-                anon_documents, anon_stats = self.anonymizer.anonymize_documents(
-                    documents,
-                    file_client_name=client_name,
-                    source_file_hash=file_hash,
-                )
-
-                # Upload anonymized blob
-                anon_blob_name = f"{file_hash}_anon_{file.name}"
-                anon_text = "\n\n".join([d.page_content for d in anon_documents])
-                self.blob_repo.upload(anon_text.encode("utf-8"), anon_blob_name, "text/plain")
-
-                _cb("anonymize", "done",
-                    f"Redacted {anon_stats.get('client_names_redacted', 0)} names, "
-                    f"{anon_stats.get('financial_values_redacted', 0)} financial values")
-            else:
-                anon_documents = []
-
             # 4. Add metadata to chunks (ORIGINAL)
             chunk_ids = []
             for doc in documents:
@@ -258,31 +229,14 @@ class IngestService(BaseService):
                 })
                 chunk_ids.append(doc_id)
 
-            # 5. Chunk and index ORIGINAL
+            # 5. Chunk and index
             _cb("chunk", "start", "Chunking & indexing")
             chunks = self.text_splitter.split_documents(documents)
             for chunk in chunks:
                 chunk.metadata['is_anonymized'] = 'false'
-            self.vector_store.add_documents(chunks)
+            indexed_ids = self.vector_store.add_documents(chunks)
+            self._patch_anonymization_field(indexed_ids, 'false')
             _cb("chunk", "done", f"{len(chunks)} chunks indexed")
-
-            # 5.5. Chunk and index ANONYMIZED version
-            if self.anonymizer and anon_documents:
-                for doc in anon_documents:
-                    doc_id = str(uuid.uuid4())
-                    doc.metadata.update({
-                        'document_id': doc_id, 'file_hash': file_hash,
-                        'original_filename': file.name,
-                        'upload_timestamp': datetime.utcnow().isoformat(),
-                        'is_anonymized': 'true',
-                    })
-                    anon_chunk_ids.append(doc_id)
-
-                anon_chunks = self.text_splitter.split_documents(anon_documents)
-                for chunk in anon_chunks:
-                    chunk.metadata['is_anonymized'] = 'true'
-                self.vector_store.add_documents(anon_chunks)
-                self.logger.info(f"Indexed {len(anon_chunks)} anonymized chunks for {file_hash[:8]}")
 
             # 6. Prepare metadata object
             file_metadata = FileMetadata(
@@ -296,9 +250,6 @@ class IngestService(BaseService):
                 status='indexed',
                 upload_timestamp=datetime.utcnow().isoformat(),
                 processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"},
-                anonymized_blob_name=anon_blob_name,
-                anonymized_chunk_ids=anon_chunk_ids,
-                anonymization_stats=anon_stats,
             )
 
             # 7. Enrichment Steps
@@ -329,6 +280,19 @@ class IngestService(BaseService):
                     self._extract_dynamic_graph(file_hash, "v1", file_metadata)
                 except Exception as e:
                     self.logger.warning(f"Dynamic graph extraction failed for {file_hash}, continuing: {e}")
+
+            # 7d. Name discovery for anonymization v2 (best-effort, no redaction)
+            if self.name_list_service:
+                try:
+                    _cb("anonymize", "start", "Discovering candidate names")
+                    text_for_discovery = " ".join([d.page_content for d in documents])
+                    candidates = self.name_list_service.discover_names_from_text(
+                        text_for_discovery, file_hash
+                    )
+                    _cb("anonymize", "done", f"{len(candidates)} candidate names found")
+                except Exception as e:
+                    self.logger.warning(f"Name discovery failed for {file_hash}: {e}")
+                    _cb("anonymize", "done", "Discovery skipped")
 
             # 8. Save final metadata
             self.metadata_repo.save(file_metadata.to_dict())

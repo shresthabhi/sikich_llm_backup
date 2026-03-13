@@ -4,6 +4,7 @@ import ChatPage from "@/components/chat/ChatPage";
 import FilesPage from "@/components/files/FilesPage";
 import DocumentsPage from "@/components/documents/DocumentsPage";
 import ExplorerPage from "@/components/graph/ExplorerPage";
+import AnonymizationPage from "@/components/anonymization/AnonymizationPage";
 
 export default function App() {
   return (
@@ -15,6 +16,7 @@ export default function App() {
           <Route path="/files" element={<FilesPage />} />
           <Route path="/explorer" element={<ExplorerPage />} />
           <Route path="/documents" element={<DocumentsPage />} />
+          <Route path="/anonymization" element={<AnonymizationPage />} />
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Routes>
       </main>
