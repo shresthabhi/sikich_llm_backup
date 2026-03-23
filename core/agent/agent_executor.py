@@ -138,7 +138,7 @@ class RAGAgent:
     - Loop prevention (max 5 tool calls)
     """
 
-    MAX_TOOL_CALLS = 5
+    MAX_TOOL_CALLS = 5  # class default, overridden by settings.max_tool_calls
 
     def __init__(self, llm: AzureChatOpenAI, orchestrator):
         """
@@ -150,6 +150,11 @@ class RAGAgent:
         """
         self.logger = setup_logger("rag_agent")
         self.logger.info("Initializing RAG Agent")
+
+        # Override max tool calls from settings if available
+        if hasattr(orchestrator, 'settings') and hasattr(orchestrator.settings, 'max_tool_calls'):
+            self.MAX_TOOL_CALLS = orchestrator.settings.max_tool_calls
+            self.logger.info(f"MAX_TOOL_CALLS set to {self.MAX_TOOL_CALLS} from settings")
 
         self.llm = llm
         self.orchestrator = orchestrator

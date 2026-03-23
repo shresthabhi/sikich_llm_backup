@@ -39,7 +39,8 @@ class Settings:
         self.chunk_overlap = 150
 
         # LLM Configuration
-        self.llm_temperature = 0
+        self.llm_temperature = float(os.getenv("LLM_TEMPERATURE", "0"))
+        self.max_tool_calls = int(os.getenv("MAX_TOOL_CALLS", "5"))
 
         # Logging Configuration
         self.log_level = os.getenv("SIKICH_LOG_LEVEL", "INFO")
