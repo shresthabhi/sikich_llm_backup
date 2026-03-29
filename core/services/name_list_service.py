@@ -97,6 +97,7 @@ class NameListService(BaseService):
                 "name": e.get("original_form", e.get("RowKey", "")),
                 "status": e.get("status", "pending"),
                 "source_type": e.get("source_type", ""),
+                "entity_label": e.get("entity_label", "ORG"),
                 "source_file_hashes": self._safe_json(e.get("source_file_hashes", "[]")),
                 "added_timestamp": e.get("added_timestamp", ""),
                 "approved_timestamp": e.get("approved_timestamp", ""),
@@ -109,6 +110,7 @@ class NameListService(BaseService):
         status: str = "pending",
         source_type: str = "manual",
         source_file_hashes: Optional[List[str]] = None,
+        entity_label: str = "ORG",
     ) -> Dict[str, Any]:
         """Add a name to the redact list. Returns the created entity."""
         # Check DNR: cannot add if in DNR
@@ -136,6 +138,7 @@ class NameListService(BaseService):
                 "original_form": name.strip(),
                 "status": existing.get("status", status),
                 "source_type": existing.get("source_type", source_type),
+                "entity_label": existing.get("entity_label", entity_label),
                 "source_file_hashes": json.dumps(new_hashes),
                 "added_timestamp": existing.get("added_timestamp", now),
                 "approved_timestamp": existing.get("approved_timestamp", ""),
@@ -147,17 +150,19 @@ class NameListService(BaseService):
                 "original_form": name.strip(),
                 "status": status,
                 "source_type": source_type,
+                "entity_label": entity_label,
                 "source_file_hashes": json.dumps(source_file_hashes or []),
                 "added_timestamp": now,
                 "approved_timestamp": now if status == "approved" else "",
             }
 
         table.upsert_entity(entity)
-        self.logger.info(f"Added/updated redact name: '{name}' (status={entity['status']})")
+        self.logger.info(f"Added/updated redact name: '{name}' (label={entity_label}, status={entity['status']})")
         return {
             "name": name.strip(),
             "status": entity["status"],
             "source_type": entity["source_type"],
+            "entity_label": entity["entity_label"],
         }
 
     def approve_redact_names(self, names: List[str]) -> Dict[str, Any]:
@@ -197,6 +202,11 @@ class NameListService(BaseService):
         """Get all approved names (original form) for redaction."""
         names = self.list_redact_names(status="approved")
         return [n["name"] for n in names]
+
+    def get_approved_names_with_labels(self) -> List[Dict[str, str]]:
+        """Get all approved names with their entity labels for label-aware redaction."""
+        names = self.list_redact_names(status="approved")
+        return [{"name": n["name"], "label": n.get("entity_label", "ORG")} for n in names]
 
     # ==================================================================
     # DO NOT REDACT NAMES
@@ -319,7 +329,7 @@ class NameListService(BaseService):
                     continue
 
                 # Run discovery
-                candidates = self.anonymizer.discover_names(
+                candidates = self.anonymizer.discover_entities(
                     text, llm=llm,
                     existing_approved=existing_approved,
                     existing_dnr=existing_dnr,
@@ -333,6 +343,8 @@ class NameListService(BaseService):
                         all_candidates[name_lower] = {
                             "name": c["name"],
                             "source_type": c["source_type"],
+                            "entity_label": c.get("label", "ORG"),
+                            "confidence": c.get("confidence", 1.0),
                             "source_file_hashes": [file_hash],
                         }
 
@@ -354,6 +366,7 @@ class NameListService(BaseService):
                     status="pending",
                     source_type=info["source_type"],
                     source_file_hashes=info["source_file_hashes"],
+                    entity_label=info.get("entity_label", "ORG"),
                 )
             except Exception as e:
                 self.logger.warning(f"Failed to save candidate '{info['name']}' to table: {e}")
@@ -369,7 +382,7 @@ class NameListService(BaseService):
         text: str,
         file_hash: str,
     ) -> List[Dict[str, Any]]:
-        """Run name discovery on text and add to pending list. Used during ingestion."""
+        """Run entity discovery on text and add to pending list. Used during ingestion."""
         if not self.anonymizer:
             return []
 
@@ -378,7 +391,7 @@ class NameListService(BaseService):
 
         llm = self.llm_provider.get_llm("fast") if self.llm_provider else None
 
-        candidates = self.anonymizer.discover_names(
+        candidates = self.anonymizer.discover_entities(
             text, llm=llm,
             existing_approved=existing_approved,
             existing_dnr=existing_dnr,
@@ -390,6 +403,7 @@ class NameListService(BaseService):
                 status="pending",
                 source_type=c["source_type"],
                 source_file_hashes=[file_hash],
+                entity_label=c.get("label", "ORG"),
             )
 
         return candidates
@@ -444,18 +458,22 @@ class NameListService(BaseService):
         blob_repo: BlobRepository,
         old_table_name: str = "knownclientnames",
     ) -> Dict[str, Any]:
-        """Remove all existing anonymization artifacts.
+        """Remove all existing anonymization artifacts and reset name lists.
 
         1. Delete anonymized chunks from Azure Search (is_anonymized eq 'true')
         2. Delete anonymized blobs (*_anon_*)
         3. Clear anonymization metadata on all files
         4. Clear old knownclientnames table
+        5. Clear redact-names table
+        6. Clear do-not-redact-names table
         """
         stats = {
             "chunks_deleted": 0,
             "blobs_deleted": 0,
             "files_cleaned": 0,
             "old_table_cleared": False,
+            "redact_table_cleared": False,
+            "dnr_table_cleared": False,
         }
 
         # 1. Delete anonymized chunks from search index
@@ -530,7 +548,120 @@ class NameListService(BaseService):
         except Exception as e:
             self.logger.warning(f"Failed to clear old table: {e}")
 
+        # 5. Clear redact-names table
+        try:
+            count = self._clear_table(self._get_redact_client())
+            stats["redact_table_cleared"] = True
+            self.logger.info(f"Cleared {count} entries from redact-names table")
+        except Exception as e:
+            self.logger.error(f"Failed to clear redact-names table: {e}")
+
+        # 6. Clear do-not-redact-names table
+        try:
+            count = self._clear_table(self._get_dnr_client())
+            stats["dnr_table_cleared"] = True
+            self.logger.info(f"Cleared {count} entries from DNR table")
+        except Exception as e:
+            self.logger.error(f"Failed to clear DNR table: {e}")
+
         return stats
+
+    def _clear_table(self, table_client) -> int:
+        """Delete all entities from a table. Returns count deleted."""
+        count = 0
+        entities = list(table_client.list_entities())
+        for entity in entities:
+            try:
+                table_client.delete_entity(entity["PartitionKey"], entity["RowKey"])
+                count += 1
+            except Exception:
+                pass
+        return count
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    # ==================================================================
+    # ANONYMIZATION MAPPING TABLE
+    # ==================================================================
+
+    def _get_mapping_client(self):
+        mapping_table = getattr(self, '_mapping_table_name', 'anonymizationmappings')
+        if not hasattr(self, '_mapping_client') or self._mapping_client is None:
+            self._mapping_client = self._table_service.create_table_if_not_exists(mapping_table)
+        return self._mapping_client
+
+    def set_mapping_table_name(self, name: str):
+        """Set the mapping table name (called during init from orchestrator)."""
+        self._mapping_table_name = name
+        self._mapping_client = None
+
+    def store_mapping(self, version: str, entity_mapping: Dict[str, str],
+                      filename_mapping: Optional[Dict[str, str]] = None) -> None:
+        """Store placeholder→original mappings for a version.
+
+        Args:
+            version: Anonymization version (e.g. "v1.0")
+            entity_mapping: {placeholder: original_value} from EntityMapper
+            filename_mapping: {anon_filename: original_filename}
+        """
+        table = self._get_mapping_client()
+        now = datetime.now(timezone.utc).isoformat()
+
+        for placeholder, original in entity_mapping.items():
+            prefix = placeholder.strip("[]").rsplit("_", 1)[0] if "_" in placeholder else "ENTITY"
+            row_key = self._sanitize_row_key(placeholder)
+            entity = {
+                "PartitionKey": version,
+                "RowKey": row_key,
+                "placeholder": placeholder,
+                "original_value": original,
+                "mapping_type": "entity",
+                "prefix": prefix,
+                "created_timestamp": now,
+            }
+            table.upsert_entity(entity)
+
+        if filename_mapping:
+            for anon_name, original_name in filename_mapping.items():
+                row_key = self._sanitize_row_key(f"file_{anon_name}")
+                entity = {
+                    "PartitionKey": version,
+                    "RowKey": row_key,
+                    "placeholder": anon_name,
+                    "original_value": original_name,
+                    "mapping_type": "filename",
+                    "prefix": "FILE",
+                    "created_timestamp": now,
+                }
+                table.upsert_entity(entity)
+
+        self.logger.info(
+            f"Stored {len(entity_mapping)} entity mappings + "
+            f"{len(filename_mapping or {})} filename mappings for version {version}"
+        )
+
+    def get_mapping(self, version: str) -> Dict[str, Any]:
+        """Retrieve mappings for a version (admin use)."""
+        table = self._get_mapping_client()
+        entities = list(table.query_entities(f"PartitionKey eq '{version}'"))
+
+        entity_mappings = {}
+        filename_mappings = {}
+        for e in entities:
+            if e.get("mapping_type") == "filename":
+                filename_mappings[e.get("placeholder", "")] = e.get("original_value", "")
+            else:
+                entity_mappings[e.get("placeholder", "")] = e.get("original_value", "")
+
+        return {
+            "version": version,
+            "entity_mappings": entity_mappings,
+            "filename_mappings": filename_mappings,
+            "total_entities": len(entity_mappings),
+            "total_filenames": len(filename_mappings),
+        }
 
     # ------------------------------------------------------------------
     # Helpers

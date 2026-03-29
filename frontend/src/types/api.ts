@@ -22,6 +22,9 @@ export interface DocumentMeta {
   custom_fields: Record<string, unknown> | null;
   client_name: string | null;
   processing_versions: Record<string, string> | null;
+  anonymized_blob_name?: string;
+  anonymized_chunk_ids?: string[];
+  anonymization_stats?: Record<string, unknown>;
 }
 
 export interface UploadResult {

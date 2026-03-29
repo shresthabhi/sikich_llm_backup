@@ -1,9 +1,10 @@
-"""Anonymization V2 pipeline: human-in-the-loop name management.
+"""Anonymization V2 pipeline: human-in-the-loop entity management.
 
 Two modes:
-  Mode 1 (Discovery): Extract candidate names from text (spaCy NER + LLM).
-                       No redaction happens. Names go to pending review.
-  Mode 2 (Redaction): Apply approved redact-list names to text.
+  Mode 1 (Discovery): Detect PII entities in text (EntityDetectionPipeline + LLM).
+                       No redaction happens. Entities go to pending review.
+  Mode 2 (Redaction): Apply approved entity list to text with unique opaque placeholders.
+                       Each entity gets a consistent numbered ID (e.g. [ENTITY_001]).
                        Only runs when user explicitly triggers it.
 """
 
@@ -13,73 +14,131 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from langchain_core.documents import Document
 
 from ..services.base_service import BaseService
+from .entity_detector import EntityDetectionPipeline, Entity
 
+
+# ======================================================================
+# Entity Mapper — builds consistent placeholder mappings
+# ======================================================================
+
+class EntityMapper:
+    """Builds consistent placeholder mappings across a redaction batch.
+
+    Each unique entity value gets a numbered ID based on its type.
+    Same value always maps to the same ID within a batch.
+    """
+
+    PREFIX_MAP = {
+        "ORG": "ENTITY",
+        "PERSON": "ENTITY",
+        "EMAIL": "EMAIL",
+        "PHONE": "PHONE",
+        "DATE": "DATE",
+        "ADDRESS": "ADDRESS",
+        "PERCENTAGE": "PCT",
+    }
+
+    def __init__(self):
+        self._counters: Dict[str, int] = {}  # prefix -> next number
+        self._mapping: Dict[str, str] = {}   # original_lower -> placeholder
+
+    def get_placeholder(self, original: str, label: str) -> str:
+        """Get or create a placeholder for an entity value."""
+        key = original.lower().strip()
+        if key in self._mapping:
+            return self._mapping[key]
+        prefix = self.PREFIX_MAP.get(label, "ENTITY")
+        count = self._counters.get(prefix, 0) + 1
+        self._counters[prefix] = count
+        placeholder = f"[{prefix}_{count:03d}]"
+        self._mapping[key] = placeholder
+        return placeholder
+
+    def get_mapping(self) -> Dict[str, str]:
+        """Return {placeholder: original_value} mapping for storage."""
+        return {v: k for k, v in self._mapping.items()}
+
+    def get_mapping_with_types(self) -> List[Dict[str, str]]:
+        """Return list of {placeholder, original_value, prefix} for detailed storage."""
+        result = []
+        reverse = {v: k for k, v in self._mapping.items()}
+        for placeholder, original in reverse.items():
+            # Extract prefix from placeholder like [ENTITY_001]
+            prefix = placeholder.strip("[]").rsplit("_", 1)[0]
+            result.append({
+                "placeholder": placeholder,
+                "original_value": original,
+                "prefix": prefix,
+            })
+        return result
+
+
+# ======================================================================
+# Anonymization Service V2
+# ======================================================================
 
 class AnonymizationServiceV2(BaseService):
-    """V2 anonymization: discovery + user-approved redaction."""
+    """V2 anonymization: discovery + user-approved redaction with unique opaque IDs."""
 
-    CLIENT_PLACEHOLDER = "[CLIENT]"
-    FINANCIAL_PLACEHOLDER = "[FINANCIAL_VALUE]"
     FUZZY_THRESHOLD = 85
 
-    def __init__(self, spacy_model: str = "en_core_web_lg"):
+    def __init__(self, pipeline: Optional[EntityDetectionPipeline] = None,
+                 spacy_model: str = "en_core_web_lg"):
         super().__init__("anonymization_v2")
-        self._spacy_model_name = spacy_model
-        self._nlp = None  # lazy-loaded
+        self.pipeline = pipeline or EntityDetectionPipeline(spacy_model=spacy_model)
 
-    # ------------------------------------------------------------------
-    # spaCy lazy loader
-    # ------------------------------------------------------------------
+    # ==================================================================
+    # MODE 1: ENTITY DISCOVERY (no redaction)
+    # ==================================================================
 
-    def _get_nlp(self):
-        if self._nlp is None:
-            try:
-                import spacy
-                self._nlp = spacy.load(self._spacy_model_name)
-                self.logger.info(f"Loaded spaCy model '{self._spacy_model_name}'")
-            except Exception as e:
-                self.logger.error(f"Failed to load spaCy: {e}")
-                raise
-        return self._nlp
+    def discover_entities(
+        self,
+        text: str,
+        llm=None,
+        existing_approved: Optional[Set[str]] = None,
+        existing_dnr: Optional[Set[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Detect PII entities in text without any redaction.
 
-    # ------------------------------------------------------------------
-    # Text cleaning for NER (removes noise that causes false positives)
-    # ------------------------------------------------------------------
+        Args:
+            text: Raw document text.
+            llm: LLM for verification.
+            existing_approved: Names already in the approved redact list (skip).
+            existing_dnr: Names already in the do-not-redact list (skip).
 
-    @staticmethod
-    def _clean_text_for_ner(text: str) -> str:
-        """Remove noise from text before running NER.
-
-        Only used for name discovery input. Actual redaction uses original text.
+        Returns:
+            List of dicts: [{"name": str, "label": str, "source_type": str, "confidence": float}]
         """
-        # Remove timestamps (07:33:00, 14:30)
-        text = re.sub(r'\b\d{1,2}:\d{2}(?::\d{2})?\b', '', text)
-        # Remove dates (01/15/2024, 2024-01-15)
-        text = re.sub(r'\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b', '', text)
-        text = re.sub(r'\b\d{4}[/\-]\d{1,2}[/\-]\d{1,2}\b', '', text)
-        # Remove email addresses
-        text = re.sub(r'\S+@\S+\.\S+', '', text)
-        # Remove URLs
-        text = re.sub(r'https?://\S+', '', text)
-        # Remove placeholder artifacts
-        text = re.sub(r'\[CLIENT\]', '', text)
-        text = re.sub(r'\[COMPANY\]', '', text)
-        text = re.sub(r'\[FINANCIAL_VALUE\]', '', text)
-        # Remove lines with fewer than 3 alpha characters
-        lines = text.split('\n')
-        cleaned_lines = []
-        for line in lines:
-            alpha_count = sum(1 for c in line if c.isalpha())
-            if alpha_count >= 3:
-                cleaned_lines.append(line)
-        text = '\n'.join(cleaned_lines)
-        # Collapse whitespace
-        text = re.sub(r'\s+', ' ', text).strip()
-        return text
+        existing_approved = existing_approved or set()
+        existing_dnr = existing_dnr or set()
+        skip_lower = {n.lower() for n in existing_approved | existing_dnr}
 
-    # ==================================================================
-    # MODE 1: NAME DISCOVERY (no redaction)
-    # ==================================================================
+        # Run entity detection pipeline (with LLM verification)
+        entities = self.pipeline.detect(text, llm=llm)
+
+        # Build result, filtering out existing approved/DNR
+        seen: Dict[str, Dict[str, Any]] = {}
+        for ent in entities:
+            name_lower = ent.text.lower()
+            if name_lower in skip_lower:
+                continue
+            if name_lower in seen:
+                if ent.confidence > seen[name_lower]["confidence"]:
+                    seen[name_lower] = {
+                        "name": ent.text,
+                        "label": ent.label,
+                        "source_type": ent.source,
+                        "confidence": ent.confidence,
+                    }
+            else:
+                seen[name_lower] = {
+                    "name": ent.text,
+                    "label": ent.label,
+                    "source_type": ent.source,
+                    "confidence": ent.confidence,
+                }
+
+        return list(seen.values())
 
     def discover_names(
         self,
@@ -88,73 +147,9 @@ class AnonymizationServiceV2(BaseService):
         existing_approved: Optional[Set[str]] = None,
         existing_dnr: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Extract candidate names from text without any redaction.
-
-        Args:
-            text: Raw document text.
-            llm: Optional LLM for pattern detection.
-            existing_approved: Names already in the approved redact list (skip these).
-            existing_dnr: Names already in the do-not-redact list (skip these).
-
-        Returns:
-            List of dicts: [{"name": str, "source_type": "spacy"|"llm"}]
-        """
-        existing_approved = existing_approved or set()
-        existing_dnr = existing_dnr or set()
-        skip_lower = {n.lower() for n in existing_approved | existing_dnr}
-
-        candidates: Dict[str, str] = {}  # name_lower -> source_type
-
-        # Step 1: spaCy NER on cleaned text
-        spacy_names = self._extract_spacy_names(text)
-        for name in spacy_names:
-            if name.lower() not in skip_lower:
-                candidates[name.lower()] = "spacy"
-
-        # Step 2: LLM name detection
-        if llm:
-            llm_names = self._extract_llm_names(text, llm)
-            for name in llm_names:
-                if name.lower() not in skip_lower and name.lower() not in candidates:
-                    candidates[name.lower()] = "llm"
-
-        result = []
-        for name_lower, source_type in candidates.items():
-            # Find original casing from the text
-            original = self._find_original_case(text, name_lower)
-            result.append({"name": original, "source_type": source_type})
-
-        return result
-
-    def _extract_spacy_names(self, text: str) -> List[str]:
-        """Run spaCy NER on cleaned text, return ORG entity names."""
-        try:
-            nlp = self._get_nlp()
-        except Exception:
-            return []
-
-        cleaned = self._clean_text_for_ner(text)
-        # spaCy has a max length; truncate if needed
-        if len(cleaned) > 100000:
-            cleaned = cleaned[:100000]
-
-        doc = nlp(cleaned)
-        names = []
-        for ent in doc.ents:
-            if ent.label_ != "ORG":
-                continue
-            name = ent.text.strip()
-            # Filter: must be >= 3 chars, not a placeholder
-            if len(name) < 3:
-                continue
-            if name.startswith("[") and name.endswith("]"):
-                continue
-            # Filter out common false positives
-            if name.upper() in {"AI", "AP", "API", "IT", "HR", "UK", "US", "EU", "UN"}:
-                continue
-            names.append(name)
-
-        return list(set(names))
+        """Backward-compatible wrapper around discover_entities."""
+        entities = self.discover_entities(text, llm, existing_approved, existing_dnr)
+        return [{"name": e["name"], "source_type": e["source_type"]} for e in entities]
 
     def _extract_llm_names(self, text: str, llm) -> List[str]:
         """Single fast LLM call to detect disguised and actual client/company names."""
@@ -171,7 +166,6 @@ class AnonymizationServiceV2(BaseService):
                 "JSON array:"
             )
             response = llm.invoke(prompt).content.strip()
-            # Parse JSON array from response
             start = response.find('[')
             end = response.rfind(']')
             if start >= 0 and end > start:
@@ -183,39 +177,38 @@ class AnonymizationServiceV2(BaseService):
             self.logger.warning(f"LLM name detection failed: {e}")
             return []
 
-    @staticmethod
-    def _find_original_case(text: str, name_lower: str) -> str:
-        """Find the original casing of a name in text."""
-        idx = text.lower().find(name_lower)
-        if idx >= 0:
-            return text[idx:idx + len(name_lower)]
-        return name_lower
-
     # ==================================================================
-    # MODE 2: REDACTION (user-triggered, approved names only)
+    # MODE 2: REDACTION (user-triggered, unique opaque placeholders)
     # ==================================================================
 
     def redact_text(
         self,
         text: str,
-        approved_names: List[str],
+        approved_names: List[Any],
+        mapper: Optional[EntityMapper] = None,
     ) -> Tuple[str, Dict[str, Any]]:
-        """Redact text using only approved names from the curated redact list.
+        """Redact text using approved entities with unique opaque placeholders.
 
         Args:
             text: The original text to redact.
-            approved_names: List of approved names to redact.
+            approved_names: List of approved items (str or dict with "name"/"label").
+            mapper: EntityMapper for consistent IDs across a batch. Created if None.
 
         Returns:
             Tuple of (redacted_text, stats_dict).
         """
+        if mapper is None:
+            mapper = EntityMapper()
+
+        name_label_pairs = self._normalize_approved(approved_names)
+
         # Layer 1: Exact match (longest first, case-insensitive)
-        text, exact_count = self._redact_exact(text, approved_names)
+        text, exact_count = self._redact_exact(text, name_label_pairs, mapper)
 
         # Layer 2: Fuzzy match
-        text, fuzzy_count = self._redact_fuzzy(text, approved_names)
+        text, fuzzy_count = self._redact_fuzzy(text, name_label_pairs, mapper)
 
-        # Layer 3: Financial regex
+        # Layer 3: Financial regex (static [FINANCIAL_VALUE] placeholder)
         text, financial_count = self._redact_financial(text)
 
         stats = {
@@ -229,13 +222,17 @@ class AnonymizationServiceV2(BaseService):
     def redact_documents(
         self,
         documents: List[Document],
-        approved_names: List[str],
-    ) -> Tuple[List[Document], Dict[str, Any]]:
-        """Redact a list of Documents using approved names.
+        approved_names: List[Any],
+        mapper: Optional[EntityMapper] = None,
+    ) -> Tuple[List[Document], Dict[str, Any], EntityMapper]:
+        """Redact a list of Documents using approved entities.
 
         Returns:
-            Tuple of (redacted_documents, aggregate_stats).
+            Tuple of (redacted_documents, aggregate_stats, mapper).
         """
+        if mapper is None:
+            mapper = EntityMapper()
+
         redacted_docs = []
         total_stats = {
             "exact_matches": 0,
@@ -245,7 +242,9 @@ class AnonymizationServiceV2(BaseService):
         }
 
         for doc in documents:
-            redacted_text, stats = self.redact_text(doc.page_content, approved_names)
+            redacted_text, stats = self.redact_text(
+                doc.page_content, approved_names, mapper,
+            )
             redacted_doc = Document(
                 page_content=redacted_text,
                 metadata=dict(doc.metadata),
@@ -259,27 +258,47 @@ class AnonymizationServiceV2(BaseService):
             f"Redacted {len(documents)} documents: "
             f"{total_stats['total_redactions']} total redactions"
         )
-        return redacted_docs, total_stats
+        return redacted_docs, total_stats, mapper
 
     # ------------------------------------------------------------------
-    # Redaction layers
+    # Helpers
     # ------------------------------------------------------------------
 
-    def _redact_exact(self, text: str, names: List[str]) -> Tuple[str, int]:
+    def _normalize_approved(self, approved: List[Any]) -> List[Tuple[str, str]]:
+        """Normalize approved names to (name, label) tuples."""
+        pairs = []
+        for item in approved:
+            if isinstance(item, dict):
+                name = item.get("name", "")
+                label = item.get("label", "ORG")
+                if name:
+                    pairs.append((name, label))
+            elif isinstance(item, str):
+                pairs.append((item, "ORG"))
+        return pairs
+
+    # ------------------------------------------------------------------
+    # Redaction layers (using EntityMapper for unique IDs)
+    # ------------------------------------------------------------------
+
+    def _redact_exact(self, text: str, name_labels: List[Tuple[str, str]],
+                      mapper: EntityMapper) -> Tuple[str, int]:
         """Layer 1: Exact regex match, longest-first, case-insensitive."""
-        if not names:
+        if not name_labels:
             return text, 0
         count = 0
-        sorted_names = sorted(names, key=len, reverse=True)
-        for name in sorted_names:
+        sorted_pairs = sorted(name_labels, key=lambda p: len(p[0]), reverse=True)
+        for name, label in sorted_pairs:
+            placeholder = mapper.get_placeholder(name, label)
             pattern = re.compile(re.escape(name), re.IGNORECASE)
-            text, n = pattern.subn(self.CLIENT_PLACEHOLDER, text)
+            text, n = pattern.subn(placeholder, text)
             count += n
         return text, count
 
-    def _redact_fuzzy(self, text: str, names: List[str]) -> Tuple[str, int]:
+    def _redact_fuzzy(self, text: str, name_labels: List[Tuple[str, str]],
+                      mapper: EntityMapper) -> Tuple[str, int]:
         """Layer 2: Fuzzy match against approved names."""
-        if not names:
+        if not name_labels:
             return text, 0
 
         try:
@@ -288,12 +307,12 @@ class AnonymizationServiceV2(BaseService):
             self.logger.warning("rapidfuzz not installed; skipping fuzzy matching")
             return text, 0
 
-        names_lower = {n.lower(): n for n in names}
+        name_lookup = {n.lower(): (n, l) for n, l in name_labels}
+
         words = text.split()
         count = 0
         replacements: List[Tuple[int, int, str]] = []
 
-        # Build word positions
         pos = 0
         word_positions: List[Tuple[int, int]] = []
         for w in words:
@@ -302,7 +321,6 @@ class AnonymizationServiceV2(BaseService):
             word_positions.append((start, end))
             pos = end
 
-        # Check n-grams (1, 2, 3)
         already_replaced: Set[Tuple[int, int]] = set()
         for n in (3, 2, 1):
             for i in range(len(words) - n + 1):
@@ -313,10 +331,11 @@ class AnonymizationServiceV2(BaseService):
                 if any(s <= start < e or s < end <= e for s, e in already_replaced):
                     continue
 
-                for known_key in names_lower:
+                for known_key, (orig_name, label) in name_lookup.items():
                     ratio = fuzz.ratio(candidate.lower(), known_key)
                     if ratio >= self.FUZZY_THRESHOLD and candidate.lower() != known_key:
-                        replacements.append((start, end, self.CLIENT_PLACEHOLDER))
+                        placeholder = mapper.get_placeholder(orig_name, label)
+                        replacements.append((start, end, placeholder))
                         already_replaced.add((start, end))
                         count += 1
                         break
@@ -333,8 +352,10 @@ class AnonymizationServiceV2(BaseService):
         re.compile(r'[\d,]+\.?\d*\s+dollars', re.IGNORECASE),
     ]
 
+    FINANCIAL_PLACEHOLDER = "[FINANCIAL_VALUE]"
+
     def _redact_financial(self, text: str) -> Tuple[str, int]:
-        """Layer 3: Financial regex."""
+        """Layer 3: Financial regex — all amounts use static [FINANCIAL_VALUE]."""
         count = 0
         for pattern in self._FINANCIAL_PATTERNS:
             text, n = pattern.subn(self.FINANCIAL_PLACEHOLDER, text)

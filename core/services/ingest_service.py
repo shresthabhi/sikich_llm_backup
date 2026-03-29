@@ -16,7 +16,6 @@ from ..repositories import MetadataRepository, BlobRepository
 from ..repositories.graph_repository import GraphRepository
 from ..processing.file_processor import MultiFormatProcessor
 from ..processing.deduplication import DeduplicationService
-from ..processing.anonymizer import AnonymizationService
 
 
 class IngestService(BaseService):
@@ -43,7 +42,6 @@ class IngestService(BaseService):
         llm_provider: LLMProvider,
         graph_repo: Optional[GraphRepository] = None,
         search_client: Optional[Any] = None,
-        anonymizer: Optional[AnonymizationService] = None,
         name_list_service=None,
     ):
         super().__init__("ingest_service")
@@ -57,7 +55,6 @@ class IngestService(BaseService):
         self.llm_provider = llm_provider
         self.graph_repo = graph_repo
         self.search_client = search_client
-        self.anonymizer = anonymizer
         self.name_list_service = name_list_service
 
     def _patch_anonymization_field(self, chunk_ids: list, is_anonymized: str) -> None:

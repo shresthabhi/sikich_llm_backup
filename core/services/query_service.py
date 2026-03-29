@@ -42,10 +42,18 @@ class QueryService(BaseService):
         self._agent = None
         self.logger.info("QueryService initialized")
 
+    NO_ANON_DATA_MSG = (
+        "No anonymized documents found for this query. "
+        "Please ensure files have been anonymized first using the Anonymization page."
+    )
+
     def _retrieve(self, query: str, k: int = 5, anonymized_only: bool = False) -> List:
         """Retrieve documents using advanced retriever if available, else fall back to vector search."""
         if self.advanced_retriever:
             return self.advanced_retriever.retrieve(query, k=k, anonymized_only=anonymized_only)
+        # No advanced retriever — in anonymized mode, return empty (no unfiltered fallback)
+        if anonymized_only:
+            return []
         return self.vector_store.similarity_search(query, k=k)
 
     def ask(self, query: str, anonymized_only: bool = False) -> Tuple[str, List[Dict]]:
@@ -68,6 +76,10 @@ class QueryService(BaseService):
             self.logger.debug("Performing retrieval from vector store")
             docs = self._retrieve(query, k=5, anonymized_only=anonymized_only)
             self.logger.info(f"Retrieved {len(docs)} relevant documents")
+
+            # In anonymized mode, if no documents found, return immediately — no LLM call
+            if anonymized_only and not docs:
+                return self.NO_ANON_DATA_MSG, []
 
             # Build context
             context = "\n\n".join([doc.page_content for doc in docs])
@@ -128,33 +140,28 @@ Answer (be specific, cite sections or figures when present):"""
         self._log_operation_start("ask_agent", query=query[:100])
 
         orch = self._get_orchestrator()
-        orch._current_anonymized_mode = anonymized_only
         try:
             # Import here to avoid circular dependency
             from ..agent.agent_executor import RAGAgent
 
-
             if self._agent is None:
                 self.logger.info("Initializing RAG Agent...")
-                # The agent should use the powerful "smart" model
                 smart_llm = self.llm_provider.get_llm("smart")
                 self._agent = RAGAgent(smart_llm, orch)
 
-            # Execute the agent with conversation history for context
-            answer, sources = self._agent.invoke(query, chat_history=chat_history)
+            # Execute the agent — anonymized_only is set inside the agent's thread
+            answer, sources = self._agent.invoke(
+                query, chat_history=chat_history, anonymized_only=anonymized_only,
+            )
 
             self.logger.info(f"Agent completed. Answer length: {len(answer)}, Sources: {len(sources)}")
-
             self._log_operation_end("ask_agent", success=True, sources_count=len(sources))
 
             return answer, sources
 
         except Exception as e:
-            # Fallback to simple ask() on error
             self.logger.warning(f"Agent query failed: {str(e)}. Falling back to simple ask()")
             return self.ask(query, anonymized_only=anonymized_only)
-        finally:
-            orch._current_anonymized_mode = False
 
     # ... (get_document_view_url, _build_sources, _get_orchestrator, set_orchestrator remain the same)
     def get_document_view_url(self, file_hash: str, page: int = None, expiry_hours: int = 1) -> Optional[str]:
@@ -260,6 +267,13 @@ Answer (be specific, cite sections or figures when present):"""
 
         try:
             docs = self._retrieve(query, k=5, anonymized_only=anonymized_only)
+
+            # In anonymized mode, if no documents found, return message — no LLM call
+            if anonymized_only and not docs:
+                yield (self.NO_ANON_DATA_MSG, None)
+                yield (None, [])
+                return
+
             context = "\n\n".join([doc.page_content for doc in docs])
 
             template = """You are a senior consultant at Sikich. Your role is to provide precise, structured answers
@@ -299,9 +313,9 @@ Answer (be specific, cite sections or figures when present):"""
         from ..agent.agent_executor import RAGAgent, AgentStep
 
         self._log_operation_start("ask_agent_stream", query=query[:100])
+        self.logger.info(f"ask_agent_stream: anonymized_only={anonymized_only}")
 
         orch = self._get_orchestrator()
-        orch._current_anonymized_mode = anonymized_only
 
         if self._agent is None:
             self.logger.info("Initializing RAG Agent...")
@@ -309,7 +323,12 @@ Answer (be specific, cite sections or figures when present):"""
             self._agent = RAGAgent(smart_llm, orch)
 
         try:
-            for item in self._agent.invoke_with_steps(query, chat_history, trace_level):
+            # anonymized_only is passed into the agent, which sets it in the
+            # child thread where tools actually execute (thread-safe)
+            for item in self._agent.invoke_with_steps(
+                query, chat_history, trace_level,
+                anonymized_only=anonymized_only,
+            ):
                 if isinstance(item, AgentStep):
                     yield (None, None, item)
                 elif isinstance(item, tuple):
@@ -321,5 +340,3 @@ Answer (be specific, cite sections or figures when present):"""
         except Exception as e:
             self.logger.error(f"Streaming agent failed: {e}", exc_info=True)
             yield (f"Error: {str(e)}", None, None)
-        finally:
-            orch._current_anonymized_mode = False

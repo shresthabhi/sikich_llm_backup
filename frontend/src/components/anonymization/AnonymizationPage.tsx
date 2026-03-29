@@ -1,24 +1,30 @@
 import { useState, useEffect } from "react";
-import RedactNamesList from "./RedactNamesList";
+import PendingApprovalList from "./PendingApprovalList";
+import ApprovedNamesList from "./ApprovedNamesList";
 import DoNotRedactList from "./DoNotRedactList";
 import CandidateExtractor from "./CandidateExtractor";
 import CleanupPanel from "./CleanupPanel";
 import { getAnonymizationStatus } from "@/api/anonymization";
 
-type Tab = "redact" | "dnr" | "extract" | "actions";
+type Tab = "pending" | "approved" | "dnr" | "extract" | "actions";
 
 export default function AnonymizationPage() {
-  const [tab, setTab] = useState<Tab>("redact");
+  const [tab, setTab] = useState<Tab>("pending");
   const [pendingCount, setPendingCount] = useState(0);
+  const [approvedCount, setApprovedCount] = useState(0);
 
   useEffect(() => {
     getAnonymizationStatus()
-      .then((s) => setPendingCount(s.pending_count))
+      .then((s) => {
+        setPendingCount(s.pending_count);
+        setApprovedCount(s.approved_count);
+      })
       .catch(() => {});
   }, [tab]);
 
-  const tabs: { id: Tab; label: string; badge?: number }[] = [
-    { id: "redact", label: "Redact Names", badge: pendingCount || undefined },
+  const tabs: { id: Tab; label: string; badge?: number; badgeColor?: string }[] = [
+    { id: "pending", label: "Pending Approval", badge: pendingCount || undefined },
+    { id: "approved", label: "Approved", badge: approvedCount || undefined, badgeColor: "bg-green-100 text-green-700" },
     { id: "dnr", label: "Do Not Redact" },
     { id: "extract", label: "Extract Names" },
     { id: "actions", label: "Actions" },
@@ -48,7 +54,7 @@ export default function AnonymizationPage() {
           >
             {t.label}
             {t.badge != null && t.badge > 0 && (
-              <span className="ml-1.5 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber-100 px-1.5 text-xs font-medium text-amber-700">
+              <span className={`ml-1.5 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-xs font-medium ${t.badgeColor ?? "bg-amber-100 text-amber-700"}`}>
                 {t.badge}
               </span>
             )}
@@ -57,7 +63,8 @@ export default function AnonymizationPage() {
       </div>
 
       {/* Tab content */}
-      {tab === "redact" && <RedactNamesList />}
+      {tab === "pending" && <PendingApprovalList />}
+      {tab === "approved" && <ApprovedNamesList />}
       {tab === "dnr" && <DoNotRedactList />}
       {tab === "extract" && <CandidateExtractor />}
       {tab === "actions" && <CleanupPanel />}

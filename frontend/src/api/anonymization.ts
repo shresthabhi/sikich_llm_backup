@@ -78,10 +78,14 @@ export function extractCandidates(
 
 export function runAnonymization(
   fileHashes?: string[],
+  version?: string,
 ): Promise<RunAnonymizationResult> {
   return apiFetch<RunAnonymizationResult>(`/anonymization/run`, {
     method: "POST",
-    body: JSON.stringify({ file_hashes: fileHashes ?? null }),
+    body: JSON.stringify({
+      file_hashes: fileHashes ?? null,
+      version: version || null,
+    }),
   });
 }
 

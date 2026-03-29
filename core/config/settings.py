@@ -62,6 +62,7 @@ class Settings:
         self.known_names_table = os.getenv("KNOWN_NAMES_TABLE", "knownclientnames")
         self.redact_names_table = os.getenv("REDACT_NAMES_TABLE", "redactnames")
         self.dnr_names_table = os.getenv("DNR_NAMES_TABLE", "donotredactnames")
+        self.anonymization_mapping_table = os.getenv("ANONYMIZATION_MAPPING_TABLE", "anonymizationmappings")
 
         # Advanced Retrieval Configuration
         self.retrieval_query_rewriting_enabled = os.getenv("RETRIEVAL_QUERY_REWRITING_ENABLED", "false").lower() == "true"

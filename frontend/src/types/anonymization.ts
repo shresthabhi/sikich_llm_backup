@@ -4,6 +4,7 @@ export interface RedactName {
   name: string;
   status: "pending" | "approved";
   source_type: string;
+  entity_label: string;
   source_file_hashes: string[];
   added_timestamp: string;
   approved_timestamp: string;
@@ -18,6 +19,8 @@ export interface DnrName {
 export interface CandidateInfo {
   name: string;
   source_type: string;
+  entity_label: string;
+  confidence: number;
   source_file_hashes: string[];
 }
 
@@ -47,4 +50,6 @@ export interface CleanupResult {
   blobs_deleted: number;
   files_cleaned: number;
   old_table_cleared: boolean;
+  redact_table_cleared: boolean;
+  dnr_table_cleared: boolean;
 }

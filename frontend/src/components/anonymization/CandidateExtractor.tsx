@@ -3,6 +3,7 @@ import {
   extractCandidates,
   approveRedactNames,
   addDnrName,
+  deleteRedactName,
   runAnonymization,
 } from "@/api/anonymization";
 import { searchDocuments } from "@/api/documents";
@@ -47,6 +48,9 @@ export default function CandidateExtractor() {
   const [approvedNames, setApprovedNames] = useState<string[]>([]);
   const [dnrNames, setDnrNames] = useState<string[]>([]);
   const [approving, setApproving] = useState(false);
+
+  // ── Group collapse state ──
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
   // ── Anonymization state ──
   const [anonymizing, setAnonymizing] = useState(false);
@@ -107,6 +111,28 @@ export default function CandidateExtractor() {
     setSelectedCandidates(next);
   };
 
+  const toggleGroupCollapse = (label: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  };
+
+  const toggleGroupSelect = (groupNames: string[]) => {
+    setSelectedCandidates((prev) => {
+      const next = new Set(prev);
+      const allSelected = groupNames.every((n) => next.has(n));
+      if (allSelected) {
+        groupNames.forEach((n) => next.delete(n));
+      } else {
+        groupNames.forEach((n) => next.add(n));
+      }
+      return next;
+    });
+  };
+
   // ── Extract ──
   const handleExtract = async () => {
     if (selectedFiles.size === 0) return;
@@ -154,6 +180,21 @@ export default function CandidateExtractor() {
     try {
       await addDnrName(name, "Rejected during extraction review");
       setDnrNames((prev) => [...prev, name]);
+      setCandidates((prev) => prev.filter((c) => c.name !== name));
+      setSelectedCandidates((prev) => {
+        const next = new Set(prev);
+        next.delete(name);
+        return next;
+      });
+    } catch {
+      /* toast could go here */
+    }
+  };
+
+  // ── Delete false positive ──
+  const handleDelete = async (name: string) => {
+    try {
+      await deleteRedactName(name);
       setCandidates((prev) => prev.filter((c) => c.name !== name));
       setSelectedCandidates((prev) => {
         const next = new Set(prev);
@@ -452,37 +493,111 @@ export default function CandidateExtractor() {
                 ? "All candidates reviewed."
                 : "No new candidates found. Names may already be in your lists."}
             </p>
-          ) : (
-            <div className="divide-y rounded-lg border">
-              {candidates.map((c) => (
-                <div
-                  key={c.name}
-                  className="flex items-center gap-3 px-4 py-2.5 text-sm"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedCandidates.has(c.name)}
-                    onChange={() => toggleCandidate(c.name)}
-                    className="h-4 w-4 rounded border-gray-300"
-                  />
-                  <span className="flex-1 font-medium">{c.name}</span>
-                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
-                    {c.source_type}
-                  </span>
-                  <span className="text-xs text-gray-400">
-                    {c.source_file_hashes.length} file(s)
-                  </span>
-                  <button
-                    onClick={() => handleDnr(c.name)}
-                    className="text-xs text-gray-400 hover:text-blue-600"
-                    title="Move to Do Not Redact"
-                  >
-                    DNR
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          ) : (() => {
+            const labelColors: Record<string, string> = {
+              ORG: "bg-purple-100 text-purple-700",
+              PERSON: "bg-blue-100 text-blue-700",
+              EMAIL: "bg-teal-100 text-teal-700",
+              PHONE: "bg-orange-100 text-orange-700",
+              DATE: "bg-pink-100 text-pink-700",
+              ADDRESS: "bg-indigo-100 text-indigo-700",
+              MONEY: "bg-green-100 text-green-700",
+              PERCENTAGE: "bg-yellow-100 text-yellow-700",
+            };
+            const grouped = candidates.reduce<Record<string, typeof candidates>>(
+              (acc, c) => {
+                const label = c.entity_label || "OTHER";
+                if (!acc[label]) acc[label] = [];
+                acc[label].push(c);
+                return acc;
+              },
+              {},
+            );
+            const labelOrder = ["ORG", "PERSON", "EMAIL", "PHONE", "DATE", "ADDRESS", "MONEY", "PERCENTAGE", "OTHER"];
+            const sortedLabels = Object.keys(grouped).sort(
+              (a, b) => (labelOrder.indexOf(a) === -1 ? 99 : labelOrder.indexOf(a))
+                       - (labelOrder.indexOf(b) === -1 ? 99 : labelOrder.indexOf(b)),
+            );
+
+            return (
+              <div className="space-y-3">
+                {sortedLabels.map((label) => {
+                  const items = grouped[label];
+                  const badgeColor = labelColors[label] ?? "bg-gray-100 text-gray-600";
+                  const isCollapsed = collapsedGroups.has(label);
+                  const groupNames = items.map((c) => c.name);
+                  const allSelected = groupNames.every((n) => selectedCandidates.has(n));
+                  const someSelected = groupNames.some((n) => selectedCandidates.has(n));
+                  return (
+                    <div key={label}>
+                      <div className="mb-1 flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={allSelected}
+                          ref={(el) => {
+                            if (el) el.indeterminate = someSelected && !allSelected;
+                          }}
+                          onChange={() => toggleGroupSelect(groupNames)}
+                          className="h-4 w-4 rounded border-gray-300"
+                          title={`Select all ${label}`}
+                        />
+                        <button
+                          onClick={() => toggleGroupCollapse(label)}
+                          className="flex items-center gap-1.5 text-left"
+                        >
+                          <span className="text-xs text-gray-400">
+                            {isCollapsed ? "\u25B6" : "\u25BC"}
+                          </span>
+                          <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${badgeColor}`}>
+                            {label}
+                          </span>
+                          <span className="text-xs text-gray-400">({items.length})</span>
+                        </button>
+                      </div>
+                      {!isCollapsed && (
+                        <div className="divide-y rounded-lg border">
+                          {items.map((c) => (
+                            <div
+                              key={c.name}
+                              className="flex items-center gap-3 px-4 py-2.5 text-sm"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedCandidates.has(c.name)}
+                                onChange={() => toggleCandidate(c.name)}
+                                className="h-4 w-4 rounded border-gray-300"
+                              />
+                              <span className="flex-1 font-medium">{c.name}</span>
+                              <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
+                                {c.source_type}
+                              </span>
+                              <span className="text-xs text-gray-400">
+                                {c.source_file_hashes.length} file(s)
+                              </span>
+                              <button
+                                onClick={() => handleDnr(c.name)}
+                                className="text-xs text-gray-400 hover:text-blue-600"
+                                title="Move to Do Not Redact"
+                              >
+                                DNR
+                              </button>
+                              <button
+                                onClick={() => handleDelete(c.name)}
+                                className="text-xs text-gray-400 hover:text-red-600"
+                                title="Remove false positive"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {/* Proceed to anonymize */}
           {canProceedToAnonymize && (

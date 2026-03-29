@@ -10,6 +10,7 @@ class AddRedactNameRequest(BaseModel):
     name: str
     status: str = "pending"  # "pending" or "approved"
     source_type: str = "manual"
+    entity_label: str = "ORG"
 
 
 class ApproveNamesRequest(BaseModel):
@@ -20,6 +21,7 @@ class RedactNameResponse(BaseModel):
     name: str
     status: str
     source_type: str
+    entity_label: str = "ORG"
     source_file_hashes: List[str] = []
     added_timestamp: str = ""
     approved_timestamp: str = ""
@@ -48,6 +50,8 @@ class ExtractCandidatesRequest(BaseModel):
 class CandidateInfo(BaseModel):
     name: str
     source_type: str
+    entity_label: str = "ORG"
+    confidence: float = 1.0
     source_file_hashes: List[str] = []
 
 
@@ -61,6 +65,7 @@ class ExtractCandidatesResponse(BaseModel):
 
 class RunAnonymizationRequest(BaseModel):
     file_hashes: Optional[List[str]] = None  # None = all un-anonymized
+    version: Optional[str] = None  # User-specified version label; auto-generated if empty
 
 
 class RunAnonymizationResponse(BaseModel):
@@ -87,3 +92,5 @@ class CleanupResponse(BaseModel):
     blobs_deleted: int = 0
     files_cleaned: int = 0
     old_table_cleared: bool = False
+    redact_table_cleared: bool = False
+    dnr_table_cleared: bool = False
