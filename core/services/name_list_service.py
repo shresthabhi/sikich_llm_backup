@@ -42,6 +42,7 @@ class NameListService(BaseService):
         self.metadata_repo = metadata_repo
         self.file_processor = file_processor
         self.llm_provider = llm_provider
+        self.llm_extraction_enabled = False  # Set by orchestrator from settings
 
     # ------------------------------------------------------------------
     # Key sanitization (Azure Table RowKey restrictions)
@@ -198,6 +199,42 @@ class NameListService(BaseService):
             self.logger.warning(f"Failed to delete redact name '{name}': {e}")
             return False
 
+    def bulk_delete_redact_names(self, names: List[str]) -> Dict[str, Any]:
+        """Bulk delete names from the redact list."""
+        deleted = []
+        failed = []
+        for name in names:
+            if self.delete_redact_name(name):
+                deleted.append(name)
+            else:
+                failed.append(name)
+        return {"deleted": deleted, "failed": failed}
+
+    def bulk_move_to_dnr(self, names: List[str], reason: str = "Bulk moved from redact list") -> Dict[str, Any]:
+        """Bulk move names from redact list to DNR."""
+        moved = []
+        failed = []
+        for name in names:
+            try:
+                self.add_dnr_name(name, reason)
+                moved.append(name)
+            except Exception as e:
+                failed.append({"name": name, "reason": str(e)})
+        return {"moved": moved, "failed": failed}
+
+    def update_redact_name_label(self, name: str, new_label: str) -> Dict[str, Any]:
+        """Update the entity_label of an existing redact name."""
+        table = self._get_redact_client()
+        row_key = self._sanitize_row_key(name)
+        try:
+            entity = table.get_entity("redact", row_key)
+            entity["entity_label"] = new_label
+            table.upsert_entity(entity)
+            self.logger.info(f"Updated label for '{name}' to '{new_label}'")
+            return {"name": name, "entity_label": new_label}
+        except Exception as e:
+            return {"error": f"Failed to update '{name}': {str(e)}"}
+
     def get_approved_names(self) -> List[str]:
         """Get all approved names (original form) for redaction."""
         names = self.list_redact_names(status="approved")
@@ -276,15 +313,18 @@ class NameListService(BaseService):
         self,
         file_hashes: List[str],
         force: bool = False,
+        progress_callback=None,
     ) -> Dict[str, Any]:
         """Extract candidate names from selected files.
 
         Downloads blobs, extracts text, runs discovery pipeline, filters
-        against existing approved/DNR lists, returns candidates.
+        against existing approved/DNR lists. Saves candidates per-file
+        and tags files with 'entities_extracted' in processing_versions.
 
         Args:
             file_hashes: Files to extract from.
             force: When True, include names already in approved list (reprocess mode).
+            progress_callback: Optional fn(current, total, file_hash, filename, status, candidates_found)
         """
         if not self.blob_repo or not self.metadata_repo or not self.file_processor:
             return {"error": "Service not fully configured for extraction"}
@@ -292,49 +332,62 @@ class NameListService(BaseService):
         if not self.anonymizer:
             return {"error": "AnonymizationServiceV2 not configured"}
 
-        # Load existing lists for filtering
-        # In force mode, don't filter out approved names — only DNR
         existing_approved = set() if force else set(n.lower() for n in self.get_approved_names())
         existing_dnr = set(n["name"].lower() for n in self.list_dnr_names())
 
         llm = self.llm_provider.get_llm("fast") if self.llm_provider else None
 
-        all_candidates: Dict[str, Dict[str, Any]] = {}  # name_lower -> info
+        all_candidates: Dict[str, Dict[str, Any]] = {}
         per_file_results = []
+        total = len(file_hashes)
 
-        for file_hash in file_hashes:
+        for idx, file_hash in enumerate(file_hashes):
             try:
                 meta_dict = self.metadata_repo.get_by_hash(file_hash)
                 if not meta_dict:
                     per_file_results.append({"file_hash": file_hash, "error": "Not found"})
+                    if progress_callback:
+                        progress_callback(idx + 1, total, file_hash, "", "skipped", 0)
                     continue
 
                 blob_name = meta_dict.get("blob_name", "")
                 filename = meta_dict.get("original_filename", "")
                 file_type = meta_dict.get("file_type", "")
 
+                self.logger.info(f"Extracting entities from file {idx+1}/{total}: {filename}")
+
+                if progress_callback:
+                    progress_callback(idx + 1, total, file_hash, filename, "processing", 0)
+
                 if not blob_name:
                     per_file_results.append({"file_hash": file_hash, "error": "No blob"})
+                    if progress_callback:
+                        progress_callback(idx + 1, total, file_hash, filename, "skipped", 0)
                     continue
 
-                # Download and extract text
                 blob_data = self.blob_repo.download(blob_name)
                 if not blob_data:
                     per_file_results.append({"file_hash": file_hash, "error": "Blob download failed"})
+                    if progress_callback:
+                        progress_callback(idx + 1, total, file_hash, filename, "failed", 0)
                     continue
 
                 text = self._extract_text_from_blob(blob_data, filename, file_type)
                 if not text:
                     per_file_results.append({"file_hash": file_hash, "error": "No text extracted"})
+                    if progress_callback:
+                        progress_callback(idx + 1, total, file_hash, filename, "failed", 0)
                     continue
 
-                # Run discovery
+                # Run discovery (llm_extraction controlled by env var)
                 candidates = self.anonymizer.discover_entities(
                     text, llm=llm,
                     existing_approved=existing_approved,
                     existing_dnr=existing_dnr,
+                    use_llm_extraction=self.llm_extraction_enabled,
                 )
 
+                # Save candidates to redact table IMMEDIATELY (per-file, not batched)
                 for c in candidates:
                     name_lower = c["name"].lower()
                     if name_lower in all_candidates:
@@ -347,6 +400,19 @@ class NameListService(BaseService):
                             "confidence": c.get("confidence", 1.0),
                             "source_file_hashes": [file_hash],
                         }
+                    try:
+                        self.add_redact_name(
+                            name=c["name"],
+                            status="pending",
+                            source_type=c["source_type"],
+                            source_file_hashes=[file_hash],
+                            entity_label=c.get("label", "ORG"),
+                        )
+                    except Exception as e:
+                        self.logger.warning(f"Failed to save candidate '{c['name']}': {e}")
+
+                # Tag file as extracted
+                self._tag_file_extracted(file_hash, meta_dict)
 
                 per_file_results.append({
                     "file_hash": file_hash,
@@ -354,28 +420,36 @@ class NameListService(BaseService):
                     "candidates_found": len(candidates),
                 })
 
+                self.logger.info(f"  Done: {len(candidates)} candidates found in {filename}")
+
+                if progress_callback:
+                    progress_callback(idx + 1, total, file_hash, filename, "done", len(candidates))
+
             except Exception as e:
                 self.logger.error(f"Extraction failed for {file_hash}: {e}")
                 per_file_results.append({"file_hash": file_hash, "error": str(e)})
-
-        # Add all candidates to the redact table as pending
-        for name_lower, info in all_candidates.items():
-            try:
-                self.add_redact_name(
-                    name=info["name"],
-                    status="pending",
-                    source_type=info["source_type"],
-                    source_file_hashes=info["source_file_hashes"],
-                    entity_label=info.get("entity_label", "ORG"),
-                )
-            except Exception as e:
-                self.logger.warning(f"Failed to save candidate '{info['name']}' to table: {e}")
+                if progress_callback:
+                    progress_callback(idx + 1, total, file_hash, "", "failed", 0)
 
         return {
             "candidates": list(all_candidates.values()),
             "total_candidates": len(all_candidates),
             "per_file": per_file_results,
         }
+
+    def _tag_file_extracted(self, file_hash: str, meta_dict: dict) -> None:
+        """Tag a file's processing_versions with 'entities_extracted'."""
+        try:
+            pv = meta_dict.get("processing_versions", {})
+            if isinstance(pv, str):
+                try:
+                    pv = json.loads(pv)
+                except (ValueError, TypeError):
+                    pv = {}
+            pv["entities_extracted"] = "v1"
+            self.metadata_repo.update_metadata(file_hash, {"processing_versions": pv})
+        except Exception as e:
+            self.logger.warning(f"Failed to tag file {file_hash} as extracted: {e}")
 
     def discover_names_from_text(
         self,
@@ -395,6 +469,7 @@ class NameListService(BaseService):
             text, llm=llm,
             existing_approved=existing_approved,
             existing_dnr=existing_dnr,
+            use_llm_extraction=self.llm_extraction_enabled,
         )
 
         for c in candidates:
