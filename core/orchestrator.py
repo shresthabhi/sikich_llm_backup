@@ -115,6 +115,7 @@ class EnhancedAzureRAGOrchestrator:
 
         # Initialize optional Graph repository (Cosmos DB Gremlin)
         self.graph_repo = None
+        self.anon_graph_repo = None
         if self.settings.graph_enabled:
             try:
                 self.graph_repo = GraphRepository(
@@ -127,6 +128,19 @@ class EnhancedAzureRAGOrchestrator:
             except Exception as e:
                 self.logger.warning(f"Failed to initialize graph repository: {e}")
                 self.graph_repo = None
+
+            # Anonymized graph — separate collection for anonymized data
+            try:
+                self.anon_graph_repo = GraphRepository(
+                    endpoint=self.settings.cosmos_gremlin_endpoint,
+                    key=self.settings.cosmos_gremlin_key,
+                    database=self.settings.cosmos_gremlin_database,
+                    graph=self.settings.cosmos_gremlin_anon_graph,
+                )
+                self.logger.info("Anonymized graph repository initialized")
+            except Exception as e:
+                self.logger.warning(f"Failed to initialize anonymized graph: {e}")
+                self.anon_graph_repo = None
 
         # Initialize services with dependency injection
         self.ingest_service = IngestService(
@@ -206,11 +220,27 @@ class EnhancedAzureRAGOrchestrator:
             )
             self.anonymizer_v2 = anon_v2
             self.name_list_service.set_mapping_table_name(self.settings.anonymization_mapping_table)
+            self.name_list_service.llm_extraction_enabled = self.settings.llm_extraction_enabled
             # Wire name_list_service into ingest_service for auto-discovery during upload
             self.ingest_service.name_list_service = self.name_list_service
             self.logger.info("Anonymization V2 (EntityDetectionPipeline) + NameListService initialized")
         except Exception as e:
             self.logger.warning(f"Failed to initialize Anonymization V2: {e}")
+
+        # Initialize Job History Service (persistent background job tracking)
+        self.job_history_service = None
+        try:
+            from .services.job_history_service import JobHistoryService
+            job_table_svc = TableServiceClient.from_connection_string(
+                self.settings.azure_storage_connection_string,
+            )
+            self.job_history_service = JobHistoryService(
+                table_service_client=job_table_svc,
+                table_name=self.settings.job_history_table,
+            )
+            self.logger.info("JobHistoryService initialized")
+        except Exception as e:
+            self.logger.warning(f"Failed to initialize JobHistoryService: {e}")
 
         self.logger.info("EnhancedAzureRAGOrchestrator initialization complete")
 
