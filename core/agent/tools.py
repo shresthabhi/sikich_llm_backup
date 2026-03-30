@@ -199,6 +199,17 @@ def _strip_sensitive_metadata(info: dict) -> dict:
     return safe
 
 
+def _get_graph_repo():
+    """Get the appropriate graph repo — anon_graph_repo in anonymized mode, graph_repo otherwise."""
+    orch = get_orchestrator()
+    if _is_anonymized_mode():
+        repo = getattr(orch, 'anon_graph_repo', None)
+        if not repo:
+            return None
+        return repo
+    return getattr(orch, 'graph_repo', None)
+
+
 def _anon_search(query: str, k: int, file_filter: str = None):
     """Search using advanced retriever with anonymized_only flag when in anon mode."""
     orch = get_orchestrator()
@@ -1024,16 +1035,12 @@ def run_graph_query(gremlin_query: str) -> Dict[str, Any]:
     """
     import json as _json
 
-    if _is_anonymized_mode():
-        return {'error': 'Graph queries are not available in anonymized mode. Use search_documents instead.'}
-
-    orchestrator = get_orchestrator()
-
-    if not hasattr(orchestrator, 'graph_repo') or orchestrator.graph_repo is None:
-        return {'error': 'Graph database is not configured. Set COSMOS_GREMLIN_ENDPOINT and COSMOS_GREMLIN_KEY.'}
+    graph = _get_graph_repo()
+    if not graph:
+        return {'error': 'Graph database is not configured or not available in this mode.'}
 
     try:
-        results = orchestrator.graph_repo.run_gremlin_query(gremlin_query)
+        results = graph.run_gremlin_query(gremlin_query)
         # Convert results to JSON-safe format
         serialisable = _json.loads(_json.dumps(results, default=str))
         return {
@@ -1061,13 +1068,9 @@ def get_client_overview(client_name: str) -> Dict[str, Any]:
     """
     import json as _json
 
-    if _is_anonymized_mode():
-        return {'error': 'Client overview is not available in anonymized mode. Use search_documents instead.'}
-
-    orchestrator = get_orchestrator()
-    graph = getattr(orchestrator, 'graph_repo', None)
+    graph = _get_graph_repo()
     if not graph:
-        return {"error": "Knowledge graph not available"}
+        return {"error": "Knowledge graph not available in this mode."}
 
     client_id = f"client_{client_name.lower().replace(' ', '_')}"
     pk = "Client"
@@ -1112,13 +1115,9 @@ def find_similar_projects(technology: str) -> Dict[str, Any]:
     """
     import json as _json
 
-    if _is_anonymized_mode():
-        return {'error': 'Project search is not available in anonymized mode. Use search_documents instead.'}
-
-    orchestrator = get_orchestrator()
-    graph = getattr(orchestrator, 'graph_repo', None)
+    graph = _get_graph_repo()
     if not graph:
-        return {"error": "Knowledge graph not available"}
+        return {"error": "Knowledge graph not available in this mode."}
 
     tech_id = f"tech_{technology.lower().replace(' ', '_')}"
     pk = "Technology"
@@ -1186,11 +1185,13 @@ def get_collection_insights() -> Dict[str, Any]:
     and missing summaries. Use when users ask 'what do we have?', 'give me an
     overview', 'what's missing?', or any collection-level analysis question.
     """
-    if _is_anonymized_mode():
-        return {'error': 'Collection insights are not available in anonymized mode. Use search_documents instead.'}
-
     orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
     all_files = orchestrator.list_files()
+
+    # In anonymized mode, only show anonymized files
+    if anonymized_only:
+        all_files = [f for f in all_files if _file_is_anonymized(f)]
 
     insights: Dict[str, Any] = {
         "total_documents": len(all_files),
