@@ -106,8 +106,8 @@ Answer (be specific, cite sections or figures when present):"""
             response = llm.invoke(formatted_prompt)
             self.logger.info(f"Generated response with {len(response.content)} characters")
 
-            # Extract sources for display with view URLs
-            sources = self._build_sources(docs, suppress_links=anonymized_only)
+            # In anonymized mode, suppress all sources/citations
+            sources = [] if anonymized_only else self._build_sources(docs, suppress_links=False)
 
             self._log_operation_end("ask", success=True, sources_count=len(sources))
 
@@ -297,7 +297,7 @@ Answer (be specific, cite sections or figures when present):"""
                 if token:
                     yield (token, None)
 
-            sources = self._build_sources(docs, suppress_links=anonymized_only)
+            sources = [] if anonymized_only else self._build_sources(docs, suppress_links=False)
             yield (None, sources)
 
         except Exception as e:
@@ -336,7 +336,8 @@ Answer (be specific, cite sections or figures when present):"""
                     if event_type == "token":
                         yield (data, None, None)
                     elif event_type == "sources":
-                        yield (None, data, None)
+                        # Suppress sources in anonymized mode
+                        yield (None, [] if anonymized_only else data, None)
         except Exception as e:
             self.logger.error(f"Streaming agent failed: {e}", exc_info=True)
             yield (f"Error: {str(e)}", None, None)
