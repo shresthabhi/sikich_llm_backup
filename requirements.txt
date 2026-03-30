@@ -120,3 +120,6 @@ python-multipart>=0.0.12
 gremlinpython>=3.7.0
 # Optional: Cohere reranker (used only if COHERE_API_KEY is set)
 cohere>=5.0.0
+# Anonymization pipeline
+spacy>=3.7,<4.0
+rapidfuzz>=3.0

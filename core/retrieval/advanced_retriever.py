@@ -44,6 +44,7 @@ class AdvancedRetriever:
         query: str,
         k: Optional[int] = None,
         file_filter: Optional[str] = None,
+        anonymized_only: bool = False,
     ) -> List[Document]:
         """
         Full retrieval pipeline. Returns up to k documents.
@@ -52,15 +53,19 @@ class AdvancedRetriever:
             query: User query string.
             k: Override for self.top_k.
             file_filter: Optional filename substring filter applied post-retrieval.
+            anonymized_only: If True, return only anonymized chunks; else only original.
         """
         effective_k = k if k is not None else self.top_k
         fetch_count = self.candidate_count if self.reranking_enabled else effective_k
+
+        # Build OData filter for is_anonymized
+        anon_filter = "is_anonymized eq 'true'" if anonymized_only else "is_anonymized eq 'false'"
 
         queries = self._get_queries(query)
 
         all_docs: List[Document] = []
         for q in queries:
-            all_docs.extend(self._search_single(q, fetch_count))
+            all_docs.extend(self._search_single(q, fetch_count, filters=anon_filter))
 
         deduped = self._deduplicate(all_docs)
 
@@ -81,15 +86,18 @@ class AdvancedRetriever:
             return self.query_rewriter.rewrite(query)
         return [query]
 
-    def _search_single(self, query: str, candidate_count: int) -> List[Document]:
+    def _search_single(self, query: str, candidate_count: int, filters: Optional[str] = None) -> List[Document]:
+        kwargs: dict = {"k": candidate_count}
+        if filters:
+            kwargs["filters"] = filters
         if self.hybrid_search_enabled:
             try:
                 return self.vector_store.similarity_search(
-                    query, k=candidate_count, search_type="hybrid"
+                    query, search_type="hybrid", **kwargs
                 )
             except Exception as e:
                 self.logger.warning(f"Hybrid search failed, falling back to vector: {e}")
-        return self.vector_store.similarity_search(query, k=candidate_count)
+        return self.vector_store.similarity_search(query, **kwargs)
 
     def _deduplicate(self, docs: List[Document]) -> List[Document]:
         seen, result = set(), []

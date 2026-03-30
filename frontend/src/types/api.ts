@@ -22,6 +22,9 @@ export interface DocumentMeta {
   custom_fields: Record<string, unknown> | null;
   client_name: string | null;
   processing_versions: Record<string, string> | null;
+  anonymized_blob_name?: string;
+  anonymized_chunk_ids?: string[];
+  anonymization_stats?: Record<string, unknown>;
 }
 
 export interface UploadResult {
@@ -117,6 +120,7 @@ export interface QueryRequest {
   tags?: string[];
   top_k?: number;
   chat_history?: Array<{ role: string; content: string }>;
+  anonymized?: boolean;
 }
 
 export interface SourceItem {
@@ -158,6 +162,7 @@ export type UploadStepId =
   | "hash"
   | "extract"
   | "upload"
+  | "anonymize"
   | "chunk"
   | "summary"
   | "entities"

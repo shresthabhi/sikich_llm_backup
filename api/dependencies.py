@@ -10,13 +10,17 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING
 
+from pathlib import Path
 from dotenv import load_dotenv
 
 if TYPE_CHECKING:
     from core.orchestrator import EnhancedAzureRAGOrchestrator
 
-# Ensure .env is loaded before any Settings() call.
-load_dotenv()
+# Load config.env (committed, non-secret defaults) first,
+# then .env (gitignored, secrets) which overrides.
+_project_root = Path(__file__).resolve().parent.parent
+load_dotenv(_project_root / "config.env")  # non-secret config (committed to git)
+load_dotenv(_project_root / ".env", override=True)  # secrets (gitignored, overrides config)
 
 _orchestrator_lock = threading.Lock()
 _orchestrator_instance: "EnhancedAzureRAGOrchestrator | None" = None

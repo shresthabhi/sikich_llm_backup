@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { SourceItem } from "@/types/api";
+import { useChatStore } from "@/stores/chatStore";
 
 function escapeRegex(str: string) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -32,12 +33,14 @@ export default function SourceCard({
   query?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { anonymizedMode } = useChatStore();
 
   return (
     <div className="rounded-lg border bg-gray-50 text-sm">
       <button
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-100"
+        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-100 rounded-t-lg transition-colors"
+        title="Click to expand source details"
       >
         <span className="font-medium text-gray-800 truncate">
           {source.filename}
@@ -62,7 +65,7 @@ export default function SourceCard({
               {highlightTerms(source.snippet, query)}
             </p>
           )}
-          {source.view_url && (
+          {source.view_url && !anonymizedMode && (
             <a
               href={source.view_url}
               target="_blank"

@@ -4,20 +4,25 @@ import ChatPage from "@/components/chat/ChatPage";
 import FilesPage from "@/components/files/FilesPage";
 import DocumentsPage from "@/components/documents/DocumentsPage";
 import ExplorerPage from "@/components/graph/ExplorerPage";
+import AnonymizationPage from "@/components/anonymization/AnonymizationPage";
+import { ToastProvider } from "@/components/ui/Toast";
 
 export default function App() {
   return (
-    <div className="flex min-h-screen flex-col bg-gray-50">
-      <Header />
-      <main className="flex-1">
-        <Routes>
-          <Route path="/chat" element={<ChatPage />} />
-          <Route path="/files" element={<FilesPage />} />
-          <Route path="/explorer" element={<ExplorerPage />} />
-          <Route path="/documents" element={<DocumentsPage />} />
-          <Route path="*" element={<Navigate to="/chat" replace />} />
-        </Routes>
-      </main>
-    </div>
+    <ToastProvider>
+      <div className="flex min-h-screen flex-col bg-gray-50">
+        <Header />
+        <main className="flex-1">
+          <Routes>
+            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/files" element={<FilesPage />} />
+            <Route path="/explorer" element={<ExplorerPage />} />
+            <Route path="/documents" element={<DocumentsPage />} />
+            <Route path="/anonymization" element={<AnonymizationPage />} />
+            <Route path="*" element={<Navigate to="/chat" replace />} />
+          </Routes>
+        </main>
+      </div>
+    </ToastProvider>
   );
 }

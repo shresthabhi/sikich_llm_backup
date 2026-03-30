@@ -128,6 +128,103 @@ def get_orchestrator():
 
 
 # =============================================================================
+# Process-wide anonymized mode flag (keyed by invocation ID)
+# =============================================================================
+
+import threading
+
+# Maps invocation_id -> bool. Each agent invocation gets a unique ID.
+# Thread-safe because dict operations in CPython are atomic under the GIL,
+# and each invocation writes its own key.
+_anon_invocations: dict = {}
+_anon_invocations_lock = threading.Lock()
+
+# The current invocation ID for each thread (set by agent_executor before tools run)
+_current_invocation_id = threading.local()
+
+
+def set_anonymized_mode(value: bool, invocation_id: str = None):
+    """Register anonymized mode for an invocation.
+
+    Called by agent_executor with a unique invocation_id per request.
+    The invocation_id is also stored in thread-local so tools in ANY thread
+    spawned by ToolNode's executor can look it up — as long as they call
+    _bind_invocation_to_thread first.
+    """
+    if invocation_id:
+        with _anon_invocations_lock:
+            if value:
+                _anon_invocations[invocation_id] = True
+            else:
+                _anon_invocations.pop(invocation_id, None)
+        _current_invocation_id.id = invocation_id
+    else:
+        # Legacy fallback — clear thread-local
+        _current_invocation_id.id = None
+
+
+def bind_invocation_to_thread(invocation_id: str):
+    """Bind an invocation ID to the current thread (called from ToolNode wrapper)."""
+    _current_invocation_id.id = invocation_id
+
+
+def _is_anonymized_mode() -> bool:
+    """Check if the current invocation is in anonymized mode."""
+    inv_id = getattr(_current_invocation_id, 'id', None)
+    return _anon_invocations.get(inv_id, False) if inv_id else False
+
+
+# =============================================================================
+# Helpers
+# =============================================================================
+
+
+def _file_is_anonymized(f: dict) -> bool:
+    """Check if a file has been anonymized (has anonymization processing version)."""
+    pv = f.get('processing_versions', {})
+    if isinstance(pv, str):
+        import json
+        try:
+            pv = json.loads(pv)
+        except (ValueError, TypeError):
+            pv = {}
+    return bool(pv.get('anonymization'))
+
+
+def _strip_sensitive_metadata(info: dict) -> dict:
+    """Remove sensitive fields from file metadata in anonymized mode."""
+    safe = dict(info)
+    for key in ('client_name', 'short_summary', 'long_summary', 'extracted_entities', 'blob_name'):
+        safe.pop(key, None)
+    return safe
+
+
+def _get_graph_repo():
+    """Get the appropriate graph repo — anon_graph_repo in anonymized mode, graph_repo otherwise."""
+    orch = get_orchestrator()
+    if _is_anonymized_mode():
+        repo = getattr(orch, 'anon_graph_repo', None)
+        if not repo:
+            return None
+        return repo
+    return getattr(orch, 'graph_repo', None)
+
+
+def _anon_search(query: str, k: int, file_filter: str = None):
+    """Search using advanced retriever with anonymized_only flag when in anon mode."""
+    orch = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
+    if hasattr(orch, 'advanced_retriever') and orch.advanced_retriever:
+        return orch.advanced_retriever.retrieve(
+            query, k=k, file_filter=file_filter, anonymized_only=anonymized_only,
+        )
+    # No advanced retriever — in anonymized mode, return empty (no unfiltered fallback)
+    if anonymized_only:
+        return []
+    return orch.vector_store.similarity_search(query, k=k)
+
+
+# =============================================================================
 # Tool Definitions
 # =============================================================================
 
@@ -143,14 +240,20 @@ def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None, 
     to override k and return up to 20 results for maximum coverage.
     """
     orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
 
     # exhaustive mode overrides k for maximum coverage
     effective_k = 20 if exhaustive else k
 
     # Use advanced retriever if available (hybrid search + optional reranking)
     if hasattr(orchestrator, 'advanced_retriever') and orchestrator.advanced_retriever:
-        docs = orchestrator.advanced_retriever.retrieve(query, k=effective_k, file_filter=file_filter)
+        docs = orchestrator.advanced_retriever.retrieve(
+            query, k=effective_k, file_filter=file_filter, anonymized_only=anonymized_only,
+        )
         file_filter = None  # already applied inside retrieve()
+    elif anonymized_only:
+        # No advanced retriever in anonymized mode — return empty, no unfiltered fallback
+        docs = []
     else:
         docs = orchestrator.vector_store.similarity_search(query, k=effective_k)
 
@@ -158,12 +261,14 @@ def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None, 
     if file_filter:
         docs = [d for d in docs if file_filter.lower() in d.metadata.get('original_filename', '').lower()]
 
-    # Format results
+    # Format results (suppress view_url in anonymized mode)
     results = []
     for doc in docs:
         file_hash = doc.metadata.get('file_hash', '')
         page = doc.metadata.get('page', None)
-        view_url = orchestrator.get_document_view_url(file_hash, page=page) if file_hash else None
+        view_url = None
+        if file_hash and not anonymized_only:
+            view_url = orchestrator.get_document_view_url(file_hash, page=page)
 
         results.append({
             'filename': doc.metadata.get('original_filename', 'Unknown'),
@@ -190,20 +295,36 @@ def list_files(tags: Optional[List[str]] = None) -> Dict[str, Any]:
     Can filter by tags to find specific categories of documents.
     """
     orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
 
     files = orchestrator.list_files(tags=tags)
+
+    # In anonymized mode, only show files that have been anonymized
+    if anonymized_only:
+        files = [f for f in files if _file_is_anonymized(f)]
 
     # Format for display
     file_list = []
     for f in files:
-        file_list.append({
-            'filename': f.get('original_filename', 'Unknown'),
+        display_filename = f.get('original_filename', 'Unknown')
+
+        # In anonymized mode, extract anon filename from anonymized_blob_name
+        if anonymized_only:
+            anon_blob = f.get('anonymized_blob_name', '')
+            if anon_blob and '_anon_' in anon_blob:
+                display_filename = anon_blob.split('_anon_', 1)[1]
+
+        entry = {
+            'filename': display_filename,
             'file_type': f.get('file_type', 'Unknown'),
             'size_kb': round(f.get('file_size', 0) / 1024, 2),
             'tags': f.get('tags', []),
             'upload_date': f.get('upload_timestamp', '')[:10] if f.get('upload_timestamp') else 'Unknown',
             'file_hash': f.get('file_hash', '')
-        })
+        }
+        if anonymized_only:
+            entry = _strip_sensitive_metadata(entry)
+        file_list.append(entry)
 
     return {
         'files': file_list,
@@ -240,10 +361,17 @@ def get_file_info(filename: Optional[str] = None, file_hash: Optional[str] = Non
     if not target_file:
         return {'error': f'File not found: {filename or file_hash}'}
 
-    # Generate view URL
-    view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+    anonymized_only = _is_anonymized_mode()
 
-    return {
+    # In anonymized mode, block access to un-anonymized files
+    if anonymized_only and not _file_is_anonymized(target_file):
+        return {'error': 'This file has not been anonymized yet. Only anonymized files are accessible in this mode.'}
+
+    view_url = None
+    if not anonymized_only:
+        view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+
+    result = {
         'filename': target_file.get('original_filename', 'Unknown'),
         'file_type': target_file.get('file_type', 'Unknown'),
         'size_bytes': target_file.get('file_size', 0),
@@ -261,6 +389,11 @@ def get_file_info(filename: Optional[str] = None, file_hash: Optional[str] = Non
         'view_url': view_url
     }
 
+    if anonymized_only:
+        result = _strip_sensitive_metadata(result)
+
+    return result
+
 
 @tool(args_schema=CompareDocsInput)
 def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
@@ -272,14 +405,15 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
     differences, or finding common themes.
     """
     orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
 
     # Search for relevant content in each specified file
     comparison_results = {}
     all_sources = []
 
     for filename in file_names:
-        # Search within this specific file
-        docs = orchestrator.vector_store.similarity_search(query, k=3)
+        # Search within this specific file (respects anonymized mode)
+        docs = _anon_search(query, k=3)
 
         # Filter to only this file
         file_docs = [d for d in docs if filename.lower() in d.metadata.get('original_filename', '').lower()]
@@ -298,10 +432,12 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
                 'chunk_count': len(file_docs)
             }
 
-            # Add to sources
+            # Add to sources (suppress view_url in anonymized mode)
             for doc in file_docs:
                 page = doc.metadata.get('page', None)
-                view_url = orchestrator.get_document_view_url(file_hash, page=page) if file_hash else None
+                view_url = None
+                if file_hash and not anonymized_only:
+                    view_url = orchestrator.get_document_view_url(file_hash, page=page)
                 all_sources.append({
                     'filename': doc.metadata.get('original_filename', 'Unknown'),
                     'page': page if page is not None else 'N/A',
@@ -367,6 +503,8 @@ def summarize_document(filename: str, summary_type: str = "brief") -> Dict[str, 
     """
     orchestrator = get_orchestrator()
 
+    anonymized_only = _is_anonymized_mode()
+
     # Find the file
     all_files = orchestrator.list_files()
     target_file = None
@@ -379,8 +517,12 @@ def summarize_document(filename: str, summary_type: str = "brief") -> Dict[str, 
     if not target_file:
         return {'error': f'File not found: {filename}'}
 
-    # Get more chunks for better coverage (increased from 10 to 20)
-    docs = orchestrator.vector_store.similarity_search(
+    # In anonymized mode, block un-anonymized files
+    if anonymized_only and not _file_is_anonymized(target_file):
+        return {'error': 'This file has not been anonymized yet. Only anonymized files can be summarized in this mode.'}
+
+    # Get more chunks for better coverage (respects anonymized mode)
+    docs = _anon_search(
         f"summary overview purpose scope content from {target_file['original_filename']}",
         k=20
     )
@@ -456,8 +598,11 @@ Key Points:"""
     # Generate summary using LLM
     response = orchestrator.llm.invoke(prompt)
 
-    # Get view URL
-    view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+    # Get view URL (suppress in anonymized mode)
+    anonymized_only = _is_anonymized_mode()
+    view_url = None
+    if not anonymized_only:
+        view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
 
     return {
         'filename': target_file.get('original_filename'),
@@ -546,6 +691,7 @@ def extract_sow_variables(filename: str, focus_area: str = "billing and scope") 
     """
     import json
     orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
 
     # Find the file
     all_files = orchestrator.list_files()
@@ -559,7 +705,11 @@ def extract_sow_variables(filename: str, focus_area: str = "billing and scope") 
     if not target_file:
         return {'error': f'File not found: {filename}'}
 
-    # Search query tailored to focus area
+    # In anonymized mode, block un-anonymized files
+    if anonymized_only and not _file_is_anonymized(target_file):
+        return {'error': 'This file has not been anonymized yet. Only anonymized files are accessible in this mode.'}
+
+    # Search query tailored to focus area (respects anonymized mode)
     focus_queries = {
         "billing and scope": "services hours roles rates client scope deliverables",
         "project summary": "project name objectives timeline milestones stakeholders client",
@@ -567,7 +717,7 @@ def extract_sow_variables(filename: str, focus_area: str = "billing and scope") 
     }
     search_query_base = focus_queries.get(focus_area.lower(), focus_area)
 
-    docs = orchestrator.vector_store.similarity_search(
+    docs = _anon_search(
         f"{search_query_base} in {target_file['original_filename']}",
         k=15
     )
@@ -669,8 +819,11 @@ Return ONLY the JSON object, no explanation or markdown formatting."""
     except json.JSONDecodeError:
         extracted = {"raw_extraction": response.content}
 
-    # Get view URL
-    view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
+    # Get view URL (suppress in anonymized mode)
+    anonymized_only = _is_anonymized_mode()
+    view_url = None
+    if not anonymized_only:
+        view_url = orchestrator.get_document_view_url(target_file.get('file_hash', ''))
 
     return {
         'filename': target_file.get('original_filename'),
@@ -698,6 +851,7 @@ def extract_document_structure(filename: str, include_content_preview: bool = Fa
     import json as _json
 
     orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
 
     # Step 1: Resolve filename to file_hash
     all_files = orchestrator.list_files()
@@ -710,6 +864,10 @@ def extract_document_structure(filename: str, include_content_preview: bool = Fa
     if not target_file:
         return {'error': f'File not found: {filename}'}
 
+    # In anonymized mode, block un-anonymized files
+    if anonymized_only and not _file_is_anonymized(target_file):
+        return {'error': 'This file has not been anonymized yet. Only anonymized files are accessible in this mode.'}
+
     file_hash = target_file.get('file_hash', '')
     actual_filename = target_file.get('original_filename', filename)
 
@@ -717,11 +875,15 @@ def extract_document_structure(filename: str, include_content_preview: bool = Fa
     raw_sections = []
     search_client = getattr(orchestrator, 'search_client', None)
 
+    # Build filter for anonymized mode
+    anon_filter = "is_anonymized eq 'true'" if anonymized_only else None
+
     if search_client:
         try:
             results = search_client.search(
                 search_text="*",
                 select=["id", "metadata", "content"],
+                filter=anon_filter,
                 top=1000
             )
             for r in results:
@@ -743,10 +905,10 @@ def extract_document_structure(filename: str, include_content_preview: bool = Fa
         except Exception:
             raw_sections = []  # fall through to Strategy B
 
-    # Strategy B fallback: vector similarity search
+    # Strategy B fallback: vector similarity search (respects anonymized mode)
     if not raw_sections:
         try:
-            docs = orchestrator.vector_store.similarity_search(
+            docs = _anon_search(
                 f"structure contents sections headings {actual_filename}",
                 k=30
             )
@@ -837,7 +999,13 @@ def get_precomputed_summary(file_hash: Optional[str] = None, filename: Optional[
     if not target:
         return {'error': f'File not found: {filename or file_hash}'}
 
-    return {
+    anonymized_only = _is_anonymized_mode()
+
+    # In anonymized mode, block un-anonymized files and strip sensitive data
+    if anonymized_only and not _file_is_anonymized(target):
+        return {'error': 'This file has not been anonymized yet. Only anonymized files are accessible in this mode.'}
+
+    result = {
         'filename': target.get('original_filename', ''),
         'file_hash': target.get('file_hash', ''),
         'client_name': target.get('client_name', ''),
@@ -846,6 +1014,11 @@ def get_precomputed_summary(file_hash: Optional[str] = None, filename: Optional[
         'extracted_entities': target.get('extracted_entities', {}),
         'processing_versions': target.get('processing_versions', {}),
     }
+
+    if anonymized_only:
+        result = _strip_sensitive_metadata(result)
+
+    return result
 
 
 @tool(args_schema=RunGraphQueryInput)
@@ -862,13 +1035,12 @@ def run_graph_query(gremlin_query: str) -> Dict[str, Any]:
     """
     import json as _json
 
-    orchestrator = get_orchestrator()
-
-    if not hasattr(orchestrator, 'graph_repo') or orchestrator.graph_repo is None:
-        return {'error': 'Graph database is not configured. Set COSMOS_GREMLIN_ENDPOINT and COSMOS_GREMLIN_KEY.'}
+    graph = _get_graph_repo()
+    if not graph:
+        return {'error': 'Graph database is not configured or not available in this mode.'}
 
     try:
-        results = orchestrator.graph_repo.run_gremlin_query(gremlin_query)
+        results = graph.run_gremlin_query(gremlin_query)
         # Convert results to JSON-safe format
         serialisable = _json.loads(_json.dumps(results, default=str))
         return {
@@ -896,10 +1068,9 @@ def get_client_overview(client_name: str) -> Dict[str, Any]:
     """
     import json as _json
 
-    orchestrator = get_orchestrator()
-    graph = getattr(orchestrator, 'graph_repo', None)
+    graph = _get_graph_repo()
     if not graph:
-        return {"error": "Knowledge graph not available"}
+        return {"error": "Knowledge graph not available in this mode."}
 
     client_id = f"client_{client_name.lower().replace(' ', '_')}"
     pk = "Client"
@@ -944,10 +1115,9 @@ def find_similar_projects(technology: str) -> Dict[str, Any]:
     """
     import json as _json
 
-    orchestrator = get_orchestrator()
-    graph = getattr(orchestrator, 'graph_repo', None)
+    graph = _get_graph_repo()
     if not graph:
-        return {"error": "Knowledge graph not available"}
+        return {"error": "Knowledge graph not available in this mode."}
 
     tech_id = f"tech_{technology.lower().replace(' ', '_')}"
     pk = "Technology"
@@ -1016,7 +1186,12 @@ def get_collection_insights() -> Dict[str, Any]:
     overview', 'what's missing?', or any collection-level analysis question.
     """
     orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
     all_files = orchestrator.list_files()
+
+    # In anonymized mode, only show anonymized files
+    if anonymized_only:
+        all_files = [f for f in all_files if _file_is_anonymized(f)]
 
     insights: Dict[str, Any] = {
         "total_documents": len(all_files),

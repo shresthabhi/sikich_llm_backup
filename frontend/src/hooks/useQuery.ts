@@ -6,6 +6,7 @@ import type { QueryRequest } from "@/types/api";
 export function useAsk() {
   const {
     agentMode,
+    anonymizedMode,
     addUserMessage,
     startStreamingMessage,
     appendToken,
@@ -28,6 +29,7 @@ export function useAsk() {
       const req: QueryRequest = {
         question,
         chat_history: chatHistory,
+        anonymized: anonymizedMode,
       };
 
       const msgId = startStreamingMessage();

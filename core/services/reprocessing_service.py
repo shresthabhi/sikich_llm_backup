@@ -1,7 +1,7 @@
 """Service for backfilling and reprocessing documents."""
 
-from typing import List, Dict, Optional
 import uuid
+from typing import List, Dict, Optional
 
 from .base_service import BaseService
 from ..repositories import MetadataRepository
@@ -88,6 +88,12 @@ class ReprocessingService(BaseService):
                         self.logger.warning("Dynamic graph extraction requested but graph_repo is not configured.")
                         failed.append({"file_hash": file_hash, "reason": "Graph repository not configured."})
                         continue
+                elif process_name == "anonymization":
+                    nls = getattr(self.ingest_service, 'name_list_service', None)
+                    if not nls:
+                        failed.append({"file_hash": file_hash, "reason": "NameListService not configured."})
+                        continue
+                    self._run_anonymization_reprocessing_v2(file_hash, target_version, metadata_obj, nls)
                 else:
                     self.logger.warning(f"Reprocessing for '{process_name}' is not yet implemented.")
                     failed.append({"file_hash": file_hash, "reason": f"Process '{process_name}' not implemented."})
@@ -113,6 +119,11 @@ class ReprocessingService(BaseService):
                     # Re-chunking replaces chunk_ids — persist the updated list
                     if process_name == "chunking":
                         updates["chunk_ids"] = metadata_obj.chunk_ids
+                    # Anonymization adds anonymized fields
+                    if process_name == "anonymization":
+                        updates["anonymized_blob_name"] = metadata_obj.anonymized_blob_name
+                        updates["anonymized_chunk_ids"] = metadata_obj.anonymized_chunk_ids
+                        updates["anonymization_stats"] = metadata_obj.anonymization_stats
                     self.metadata_repo.update_metadata(file_hash, updates)
                     succeeded.append(file_hash)
 
@@ -127,3 +138,83 @@ class ReprocessingService(BaseService):
             "succeeded": succeeded,
             "failed": failed,
         }
+
+    def _run_anonymization_reprocessing_v2(
+        self, file_hash: str, version: str, metadata_obj: FileMetadata, name_list_service
+    ):
+        """Run anonymization v2 pipeline using approved redact-list names.
+
+        Downloads the original blob, runs redaction with curated approved names,
+        uploads the anonymized blob, chunks and indexes, updates metadata.
+        """
+        import os
+        import tempfile
+
+        ingest = self.ingest_service
+        anonymizer_v2 = getattr(ingest, 'name_list_service', name_list_service)
+
+        # Get approved names
+        approved_names = name_list_service.get_approved_names()
+        if not approved_names:
+            raise ValueError("No approved names in redact list")
+
+        # 1. Download original blob
+        blob_name = metadata_obj.blob_name
+        if not blob_name:
+            raise ValueError(f"No blob_name for {file_hash[:8]}")
+
+        blob_data = ingest.blob_repo.download(blob_name)
+        if not blob_data:
+            raise ValueError(f"Could not download blob '{blob_name}'")
+
+        # 2. Load and extract text from blob
+        tmp_path = None
+        try:
+            suffix = os.path.splitext(metadata_obj.original_filename)[1] or f".{metadata_obj.file_type}"
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(blob_data)
+                tmp_path = tmp.name
+
+            documents = ingest.file_processor.load_document(tmp_path, metadata_obj.file_type)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+        # 3. Run v2 redaction with approved names
+        from ..processing.anonymizer_v2 import AnonymizationServiceV2
+        anon_v2 = name_list_service.anonymizer or AnonymizationServiceV2()
+        anon_documents, anon_stats = anon_v2.redact_documents(documents, approved_names)
+
+        # 4. Upload anonymized blob
+        anon_blob_name = f"{file_hash}_anon_{metadata_obj.original_filename}"
+        anon_text = "\n\n".join([d.page_content for d in anon_documents])
+        ingest.blob_repo.upload(anon_text.encode("utf-8"), anon_blob_name, "text/plain")
+
+        # 5. Chunk and index anonymized version
+        anon_chunk_ids = []
+        for doc in anon_documents:
+            doc_id = str(uuid.uuid4())
+            doc.metadata.update({
+                'document_id': doc_id, 'file_hash': file_hash,
+                'original_filename': metadata_obj.original_filename,
+                'upload_timestamp': metadata_obj.upload_timestamp,
+                'is_anonymized': 'true',
+            })
+            anon_chunk_ids.append(doc_id)
+
+        anon_chunks = ingest.text_splitter.split_documents(anon_documents)
+        for chunk in anon_chunks:
+            chunk.metadata['is_anonymized'] = 'true'
+        anon_indexed_ids = ingest.vector_store.add_documents(anon_chunks)
+        ingest._patch_anonymization_field(anon_indexed_ids, 'true')
+
+        # 6. Update metadata in place
+        metadata_obj.anonymized_blob_name = anon_blob_name
+        metadata_obj.anonymized_chunk_ids = anon_chunk_ids
+        metadata_obj.anonymization_stats = anon_stats
+        metadata_obj.processing_versions["anonymization"] = version
+
+        self.logger.info(
+            f"Anonymization v2 reprocessing complete for {file_hash[:8]}: "
+            f"{len(anon_chunks)} anon chunks indexed"
+        )

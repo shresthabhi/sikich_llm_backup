@@ -42,18 +42,27 @@ class QueryService(BaseService):
         self._agent = None
         self.logger.info("QueryService initialized")
 
-    def _retrieve(self, query: str, k: int = 5) -> List:
+    NO_ANON_DATA_MSG = (
+        "No anonymized documents found for this query. "
+        "Please ensure files have been anonymized first using the Anonymization page."
+    )
+
+    def _retrieve(self, query: str, k: int = 5, anonymized_only: bool = False) -> List:
         """Retrieve documents using advanced retriever if available, else fall back to vector search."""
         if self.advanced_retriever:
-            return self.advanced_retriever.retrieve(query, k=k)
+            return self.advanced_retriever.retrieve(query, k=k, anonymized_only=anonymized_only)
+        # No advanced retriever — in anonymized mode, return empty (no unfiltered fallback)
+        if anonymized_only:
+            return []
         return self.vector_store.similarity_search(query, k=k)
 
-    def ask(self, query: str) -> Tuple[str, List[Dict]]:
+    def ask(self, query: str, anonymized_only: bool = False) -> Tuple[str, List[Dict]]:
         """
         Query the RAG system and return answer with sources.
 
         Args:
             query: User's question
+            anonymized_only: If True, search only anonymized chunks and suppress view URLs.
 
         Returns:
             Tuple of (answer, sources)
@@ -65,8 +74,12 @@ class QueryService(BaseService):
         try:
             # Retrieve relevant chunks
             self.logger.debug("Performing retrieval from vector store")
-            docs = self._retrieve(query, k=5)
+            docs = self._retrieve(query, k=5, anonymized_only=anonymized_only)
             self.logger.info(f"Retrieved {len(docs)} relevant documents")
+
+            # In anonymized mode, if no documents found, return immediately — no LLM call
+            if anonymized_only and not docs:
+                return self.NO_ANON_DATA_MSG, []
 
             # Build context
             context = "\n\n".join([doc.page_content for doc in docs])
@@ -93,8 +106,8 @@ Answer (be specific, cite sections or figures when present):"""
             response = llm.invoke(formatted_prompt)
             self.logger.info(f"Generated response with {len(response.content)} characters")
 
-            # Extract sources for display with view URLs
-            sources = self._build_sources(docs)
+            # In anonymized mode, suppress all sources/citations
+            sources = [] if anonymized_only else self._build_sources(docs, suppress_links=False)
 
             self._log_operation_end("ask", success=True, sources_count=len(sources))
 
@@ -102,7 +115,7 @@ Answer (be specific, cite sections or figures when present):"""
         except Exception as e:
             raise self._handle_error("ask", e, query=query[:100])
 
-    def ask_agent(self, query: str, chat_history: List[Dict] = None) -> Tuple[str, List[Dict]]:
+    def ask_agent(self, query: str, chat_history: List[Dict] = None, anonymized_only: bool = False) -> Tuple[str, List[Dict]]:
         """
         Query the RAG system using the agentic approach with multi-step reasoning.
 
@@ -117,6 +130,7 @@ Answer (be specific, cite sections or figures when present):"""
             query: User's question
             chat_history: Optional list of previous messages for context
                          [{"role": "user"|"assistant", "content": "..."}]
+            anonymized_only: If True, agent tools search only anonymized chunks and suppress view URLs.
 
         Returns:
             Tuple of (answer, sources)
@@ -125,30 +139,29 @@ Answer (be specific, cite sections or figures when present):"""
         """
         self._log_operation_start("ask_agent", query=query[:100])
 
+        orch = self._get_orchestrator()
         try:
             # Import here to avoid circular dependency
             from ..agent.agent_executor import RAGAgent
 
-            
             if self._agent is None:
                 self.logger.info("Initializing RAG Agent...")
-                # The agent should use the powerful "smart" model
                 smart_llm = self.llm_provider.get_llm("smart")
-                self._agent = RAGAgent(smart_llm, self._get_orchestrator())
+                self._agent = RAGAgent(smart_llm, orch)
 
-            # Execute the agent with conversation history for context
-            answer, sources = self._agent.invoke(query, chat_history=chat_history)
+            # Execute the agent — anonymized_only is set inside the agent's thread
+            answer, sources = self._agent.invoke(
+                query, chat_history=chat_history, anonymized_only=anonymized_only,
+            )
 
             self.logger.info(f"Agent completed. Answer length: {len(answer)}, Sources: {len(sources)}")
-
             self._log_operation_end("ask_agent", success=True, sources_count=len(sources))
 
             return answer, sources
 
         except Exception as e:
-            # Fallback to simple ask() on error
             self.logger.warning(f"Agent query failed: {str(e)}. Falling back to simple ask()")
-            return self.ask(query)
+            return self.ask(query, anonymized_only=anonymized_only)
 
     # ... (get_document_view_url, _build_sources, _get_orchestrator, set_orchestrator remain the same)
     def get_document_view_url(self, file_hash: str, page: int = None, expiry_hours: int = 1) -> Optional[str]:
@@ -197,12 +210,13 @@ Answer (be specific, cite sections or figures when present):"""
             self.logger.error(f"Failed to generate view URL: {str(e)}", exc_info=True)
             return None
 
-    def _build_sources(self, docs: List) -> List[Dict]:
+    def _build_sources(self, docs: List, suppress_links: bool = False) -> List[Dict]:
         """
         Build source list from retrieved documents with view URLs.
 
         Args:
             docs: List of retrieved document chunks
+            suppress_links: If True, omit view_url (used in anonymized mode)
 
         Returns:
             List of source dictionaries
@@ -212,9 +226,9 @@ Answer (be specific, cite sections or figures when present):"""
             file_hash = doc.metadata.get('file_hash', '')
             page = doc.metadata.get('page', None)
 
-            # Generate view URL for the source document
+            # Generate view URL for the source document (unless suppressed)
             view_url = None
-            if file_hash:
+            if file_hash and not suppress_links:
                 view_url = self.get_document_view_url(file_hash, page=page)
 
             sources.append({
@@ -242,7 +256,7 @@ Answer (be specific, cite sections or figures when present):"""
         """Set orchestrator reference for agent initialization"""
         self.orchestrator = orchestrator
 
-    def ask_stream(self, query: str):
+    def ask_stream(self, query: str, anonymized_only: bool = False):
         """Stream tokens for a simple RAG query.
 
         Yields:
@@ -252,7 +266,14 @@ Answer (be specific, cite sections or figures when present):"""
         self._log_operation_start("ask_stream", query=query[:100])
 
         try:
-            docs = self._retrieve(query, k=5)
+            docs = self._retrieve(query, k=5, anonymized_only=anonymized_only)
+
+            # In anonymized mode, if no documents found, return message — no LLM call
+            if anonymized_only and not docs:
+                yield (self.NO_ANON_DATA_MSG, None)
+                yield (None, [])
+                return
+
             context = "\n\n".join([doc.page_content for doc in docs])
 
             template = """You are a senior consultant at Sikich. Your role is to provide precise, structured answers
@@ -276,14 +297,14 @@ Answer (be specific, cite sections or figures when present):"""
                 if token:
                     yield (token, None)
 
-            sources = self._build_sources(docs)
+            sources = [] if anonymized_only else self._build_sources(docs, suppress_links=False)
             yield (None, sources)
 
         except Exception as e:
             self.logger.error(f"Streaming ask failed: {e}", exc_info=True)
             yield (f"Error: {str(e)}", None)
 
-    def ask_agent_stream(self, query: str, chat_history=None, trace_level: str = "full"):
+    def ask_agent_stream(self, query: str, chat_history=None, trace_level: str = "full", anonymized_only: bool = False):
         """Stream agent query with real-time steps and LLM token streaming.
 
         Yields:
@@ -292,14 +313,22 @@ Answer (be specific, cite sections or figures when present):"""
         from ..agent.agent_executor import RAGAgent, AgentStep
 
         self._log_operation_start("ask_agent_stream", query=query[:100])
+        self.logger.info(f"ask_agent_stream: anonymized_only={anonymized_only}")
+
+        orch = self._get_orchestrator()
 
         if self._agent is None:
             self.logger.info("Initializing RAG Agent...")
             smart_llm = self.llm_provider.get_llm("smart")
-            self._agent = RAGAgent(smart_llm, self._get_orchestrator())
+            self._agent = RAGAgent(smart_llm, orch)
 
         try:
-            for item in self._agent.invoke_with_steps(query, chat_history, trace_level):
+            # anonymized_only is passed into the agent, which sets it in the
+            # child thread where tools actually execute (thread-safe)
+            for item in self._agent.invoke_with_steps(
+                query, chat_history, trace_level,
+                anonymized_only=anonymized_only,
+            ):
                 if isinstance(item, AgentStep):
                     yield (None, None, item)
                 elif isinstance(item, tuple):
@@ -307,7 +336,8 @@ Answer (be specific, cite sections or figures when present):"""
                     if event_type == "token":
                         yield (data, None, None)
                     elif event_type == "sources":
-                        yield (None, data, None)
+                        # Suppress sources in anonymized mode
+                        yield (None, [] if anonymized_only else data, None)
         except Exception as e:
             self.logger.error(f"Streaming agent failed: {e}", exc_info=True)
             yield (f"Error: {str(e)}", None, None)

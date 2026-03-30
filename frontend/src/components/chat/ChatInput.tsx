@@ -32,7 +32,7 @@ export default function ChatInput({ onSend }: ChatInputProps) {
               handleSubmit(e);
             }
           }}
-          placeholder="Ask a question about your documents..."
+          placeholder={isLoading ? "Press ESC to cancel..." : "Ask a question about your documents..."}
           rows={1}
           className="flex-1 resize-none rounded-lg border border-gray-300 px-3 py-2 text-sm
             placeholder-gray-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -41,6 +41,7 @@ export default function ChatInput({ onSend }: ChatInputProps) {
         <button
           type="submit"
           disabled={isLoading || !text.trim()}
+          aria-label="Send message"
           className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-4 py-2
             text-sm font-medium text-white transition-colors
             hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"

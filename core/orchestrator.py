@@ -4,8 +4,11 @@ Enhanced Azure RAG Orchestrator (Refactored)
 
 from typing import Any, List, Dict, Tuple, Optional
 from azure.search.documents import SearchClient
+from azure.search.documents.indexes import SearchIndexClient
+from azure.search.documents.indexes.models import SearchField, SearchFieldDataType
 from azure.core.credentials import AzureKeyCredential
 from azure.storage.blob import BlobServiceClient
+from azure.data.tables import TableServiceClient
 from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -32,6 +35,9 @@ from .repositories.metadata_manager import FileMetadataManager
 from .processing.file_processor import MultiFormatProcessor
 from .processing.deduplication import DeduplicationService
 from .processing.chunker import SmartChunker
+from .processing.anonymizer_v2 import AnonymizationServiceV2
+from .processing.entity_detector import EntityDetectionPipeline
+from .services.name_list_service import NameListService
 from .utils.logger import setup_logger
 
 
@@ -73,6 +79,9 @@ class EnhancedAzureRAGOrchestrator:
             credential=AzureKeyCredential(self.settings.azure_search_key),
         )
 
+        # Ensure 'is_anonymized' filterable field exists in the search index
+        self._ensure_anonymization_index_field()
+
         # Initialize blob storage client
         self.blob_service = BlobServiceClient.from_connection_string(
             self.settings.azure_storage_connection_string
@@ -86,6 +95,10 @@ class EnhancedAzureRAGOrchestrator:
         )
         self.file_processor = MultiFormatProcessor()
         self.dedup_service = DeduplicationService(self.metadata_manager)
+
+        # Initialize anonymization v2 (human-in-the-loop with entity detection pipeline)
+        self.anonymizer_v2 = None
+        self.name_list_service = None
 
         # Initialize repositories
         self.metadata_repo = AzureTableMetadataRepository(
@@ -102,6 +115,7 @@ class EnhancedAzureRAGOrchestrator:
 
         # Initialize optional Graph repository (Cosmos DB Gremlin)
         self.graph_repo = None
+        self.anon_graph_repo = None
         if self.settings.graph_enabled:
             try:
                 self.graph_repo = GraphRepository(
@@ -114,6 +128,19 @@ class EnhancedAzureRAGOrchestrator:
             except Exception as e:
                 self.logger.warning(f"Failed to initialize graph repository: {e}")
                 self.graph_repo = None
+
+            # Anonymized graph — separate collection for anonymized data
+            try:
+                self.anon_graph_repo = GraphRepository(
+                    endpoint=self.settings.cosmos_gremlin_endpoint,
+                    key=self.settings.cosmos_gremlin_key,
+                    database=self.settings.cosmos_gremlin_database,
+                    graph=self.settings.cosmos_gremlin_anon_graph,
+                )
+                self.logger.info("Anonymized graph repository initialized")
+            except Exception as e:
+                self.logger.warning(f"Failed to initialize anonymized graph: {e}")
+                self.anon_graph_repo = None
 
         # Initialize services with dependency injection
         self.ingest_service = IngestService(
@@ -174,11 +201,75 @@ class EnhancedAzureRAGOrchestrator:
                 document_generator=None
             )
 
+        # Initialize Anonymization V2 (human-in-the-loop entity detection + redaction)
+        try:
+            entity_pipeline = EntityDetectionPipeline(spacy_model=self.settings.spacy_model)
+            anon_v2 = AnonymizationServiceV2(pipeline=entity_pipeline)
+            anon_table_svc = TableServiceClient.from_connection_string(
+                self.settings.azure_storage_connection_string,
+            )
+            self.name_list_service = NameListService(
+                table_service_client=anon_table_svc,
+                redact_table_name=self.settings.redact_names_table,
+                dnr_table_name=self.settings.dnr_names_table,
+                anonymizer=anon_v2,
+                blob_repo=self.blob_repo,
+                metadata_repo=self.metadata_repo,
+                file_processor=self.file_processor,
+                llm_provider=self.llm_provider,
+            )
+            self.anonymizer_v2 = anon_v2
+            self.name_list_service.set_mapping_table_name(self.settings.anonymization_mapping_table)
+            self.name_list_service.llm_extraction_enabled = self.settings.llm_extraction_enabled
+            # Wire name_list_service into ingest_service for auto-discovery during upload
+            self.ingest_service.name_list_service = self.name_list_service
+            self.logger.info("Anonymization V2 (EntityDetectionPipeline) + NameListService initialized")
+        except Exception as e:
+            self.logger.warning(f"Failed to initialize Anonymization V2: {e}")
+
+        # Initialize Job History Service (persistent background job tracking)
+        self.job_history_service = None
+        try:
+            from .services.job_history_service import JobHistoryService
+            job_table_svc = TableServiceClient.from_connection_string(
+                self.settings.azure_storage_connection_string,
+            )
+            self.job_history_service = JobHistoryService(
+                table_service_client=job_table_svc,
+                table_name=self.settings.job_history_table,
+            )
+            self.logger.info("JobHistoryService initialized")
+        except Exception as e:
+            self.logger.warning(f"Failed to initialize JobHistoryService: {e}")
+
         self.logger.info("EnhancedAzureRAGOrchestrator initialization complete")
 
     # =========================================================================
     # PRIVATE HELPERS
     # =========================================================================
+
+    def _ensure_anonymization_index_field(self) -> None:
+        """Add 'is_anonymized' filterable field to the Azure AI Search index if missing."""
+        try:
+            index_client = SearchIndexClient(
+                endpoint=self.settings.azure_search_endpoint,
+                credential=AzureKeyCredential(self.settings.azure_search_key),
+            )
+            index = index_client.get_index(self.settings.azure_search_index_name)
+            existing_names = {f.name for f in index.fields}
+            if "is_anonymized" not in existing_names:
+                index.fields.append(SearchField(
+                    name="is_anonymized",
+                    type=SearchFieldDataType.String,
+                    filterable=True,
+                    searchable=False,
+                ))
+                index_client.create_or_update_index(index)
+                self.logger.info("Added 'is_anonymized' field to search index")
+            else:
+                self.logger.debug("'is_anonymized' field already exists in search index")
+        except Exception as e:
+            self.logger.warning(f"Could not ensure 'is_anonymized' index field: {e}")
 
     def _build_advanced_retriever(self) -> AdvancedRetriever:
         """Build the AdvancedRetriever based on current settings."""

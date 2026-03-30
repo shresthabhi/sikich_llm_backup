@@ -4,10 +4,12 @@ import type { ChatMessage, SourceItem, AgentStep } from "@/types/api";
 interface ChatState {
   messages: ChatMessage[];
   agentMode: boolean;
+  anonymizedMode: boolean;
   isLoading: boolean;
   abortController: AbortController | null;
 
   toggleAgentMode: () => void;
+  toggleAnonymizedMode: () => void;
   addUserMessage: (content: string) => void;
   addAssistantMessage: (content: string, sources?: SourceItem[]) => void;
   /** Start a new streaming assistant message (returns the message id). */
@@ -31,10 +33,12 @@ const makeId = () => `msg-${++nextId}-${Date.now()}`;
 export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   agentMode: true,
+  anonymizedMode: false,
   isLoading: false,
   abortController: null,
 
   toggleAgentMode: () => set((s) => ({ agentMode: !s.agentMode })),
+  toggleAnonymizedMode: () => set((s) => ({ anonymizedMode: !s.anonymizedMode })),
 
   addUserMessage: (content) =>
     set((s) => ({

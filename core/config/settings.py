@@ -39,7 +39,8 @@ class Settings:
         self.chunk_overlap = 150
 
         # LLM Configuration
-        self.llm_temperature = 0
+        self.llm_temperature = float(os.getenv("LLM_TEMPERATURE", "0"))
+        self.max_tool_calls = int(os.getenv("MAX_TOOL_CALLS", "5"))
 
         # Logging Configuration
         self.log_level = os.getenv("SIKICH_LOG_LEVEL", "INFO")
@@ -54,6 +55,17 @@ class Settings:
         self.cosmos_gremlin_key = os.getenv("COSMOS_GREMLIN_KEY")
         self.cosmos_gremlin_database = os.getenv("COSMOS_GREMLIN_DATABASE", "sikich-graph-db")
         self.cosmos_gremlin_graph = os.getenv("COSMOS_GREMLIN_GRAPH", "documents")
+        self.cosmos_gremlin_anon_graph = os.getenv("COSMOS_GREMLIN_ANON_GRAPH", "anonymized_documents")
+
+        # Anonymization
+        self.anonymization_enabled = os.getenv("ANONYMIZATION_ENABLED", "true").lower() == "true"
+        self.spacy_model = os.getenv("SPACY_MODEL", "en_core_web_lg")
+        self.known_names_table = os.getenv("KNOWN_NAMES_TABLE", "knownclientnames")
+        self.redact_names_table = os.getenv("REDACT_NAMES_TABLE", "redactnames")
+        self.dnr_names_table = os.getenv("DNR_NAMES_TABLE", "donotredactnames")
+        self.anonymization_mapping_table = os.getenv("ANONYMIZATION_MAPPING_TABLE", "anonymizationmappings")
+        self.llm_extraction_enabled = os.getenv("ANONYMIZATION_LLM_EXTRACTION_ENABLED", "false").lower() == "true"
+        self.job_history_table = os.getenv("JOB_HISTORY_TABLE", "jobhistory")
 
         # Advanced Retrieval Configuration
         self.retrieval_query_rewriting_enabled = os.getenv("RETRIEVAL_QUERY_REWRITING_ENABLED", "false").lower() == "true"

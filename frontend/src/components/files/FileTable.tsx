@@ -39,6 +39,12 @@ const statusColors: Record<string, "green" | "gray" | "red"> = {
   failed: "red",
 };
 
+const statusIcons: Record<string, string> = {
+  indexed: "\u2713",
+  pending: "\u23F3",
+  failed: "\u2717",
+};
+
 /** Count how many enrichment steps have been completed. */
 function enrichmentCount(f: DocumentMeta): number {
   let count = 0;
@@ -56,6 +62,12 @@ function EnrichmentBadge({ file }: { file: DocumentMeta }) {
   if (count === 0) return <Badge color="gray">none</Badge>;
   if (count <= 2) return <Badge color="blue">{`${count}/5`}</Badge>;
   return <Badge color="green">{`${count}/5`}</Badge>;
+}
+
+function AnonBadge({ file }: { file: DocumentMeta }) {
+  const version = file.processing_versions?.anonymization;
+  if (!version) return <Badge color="gray">--</Badge>;
+  return <Badge color="purple">{version}</Badge>;
 }
 
 /** Expandable detail row showing enrichment metadata for a file. */
@@ -121,6 +133,28 @@ function DetailRow({ file, colSpan }: { file: DocumentMeta; colSpan: number }) {
                 <p className="text-xs italic text-gray-400">No processing recorded</p>
               )}
             </div>
+
+            <div>
+              <h4 className="font-medium text-gray-700 mb-1">Anonymization</h4>
+              {pv.anonymization ? (
+                <div className="space-y-1 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center rounded bg-purple-100 px-2 py-0.5 text-purple-700 font-medium">
+                      {pv.anonymization}
+                    </span>
+                  </div>
+                  {file.anonymization_stats && (
+                    <div className="text-gray-600">
+                      {Object.entries(file.anonymization_stats).map(([k, v]) => (
+                        <span key={k} className="mr-3">{k}: {String(v)}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs italic text-gray-400">Not anonymized</p>
+              )}
+            </div>
           </div>
         </div>
       </td>
@@ -144,7 +178,7 @@ export default function FileTable({
   const allSelected = items.length > 0 && items.every((f) => selectedHashes.has(f.file_hash));
 
   // Column count changes based on dev mode (for detail row colspan)
-  const colCount = devMode ? 8 : 7;
+  const colCount = devMode ? 9 : 8;
 
   if (isLoading) {
     return (
@@ -181,6 +215,7 @@ export default function FileTable({
               <th className="px-4 py-3 w-24">Size</th>
               <th className="px-4 py-3 w-24">Status</th>
               {devMode && <th className="px-4 py-3 w-24">Enriched</th>}
+              <th className="px-4 py-3 w-24">Anon</th>
               <th className="px-4 py-3">Tags</th>
               <th className="px-4 py-3 w-28">Uploaded</th>
             </tr>
@@ -220,7 +255,7 @@ export default function FileTable({
                   </td>
                   <td className="px-4 py-3">
                     <Badge color={statusColors[f.status ?? ""] ?? "gray"}>
-                      {f.status ?? "unknown"}
+                      {statusIcons[f.status ?? ""] ?? ""} {f.status ?? "unknown"}
                     </Badge>
                   </td>
                   {devMode && (
@@ -228,6 +263,9 @@ export default function FileTable({
                       <EnrichmentBadge file={f} />
                     </td>
                   )}
+                  <td className="px-4 py-3">
+                    <AnonBadge file={f} />
+                  </td>
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <TagEditor
                       tags={f.tags}
@@ -264,7 +302,7 @@ export default function FileTable({
               Previous
             </button>
             <span className="flex items-center px-2 text-gray-600">
-              {page} / {totalPages}
+              Page {page} of {totalPages}
             </span>
             <button
               disabled={page >= totalPages}

@@ -13,8 +13,9 @@ from langchain_openai import AzureChatOpenAI
 from langgraph.graph import StateGraph, END
 from langgraph.prebuilt import ToolNode
 
-from .tools import ALL_TOOLS, set_orchestrator, TOOL_GROUPS
-from .prompts import AGENT_SYSTEM_PROMPT, build_prompt
+import uuid
+from .tools import ALL_TOOLS, set_orchestrator, TOOL_GROUPS, set_anonymized_mode, bind_invocation_to_thread
+from .prompts import AGENT_SYSTEM_PROMPT, ANONYMIZED_MODE_RULES, build_prompt
 from .query_classifier import classify_query
 from ..utils.logger import setup_logger
 
@@ -138,7 +139,7 @@ class RAGAgent:
     - Loop prevention (max 5 tool calls)
     """
 
-    MAX_TOOL_CALLS = 5
+    MAX_TOOL_CALLS = 5  # class default, overridden by settings.max_tool_calls
 
     def __init__(self, llm: AzureChatOpenAI, orchestrator):
         """
@@ -150,6 +151,11 @@ class RAGAgent:
         """
         self.logger = setup_logger("rag_agent")
         self.logger.info("Initializing RAG Agent")
+
+        # Override max tool calls from settings if available
+        if hasattr(orchestrator, 'settings') and hasattr(orchestrator.settings, 'max_tool_calls'):
+            self.MAX_TOOL_CALLS = orchestrator.settings.max_tool_calls
+            self.logger.info(f"MAX_TOOL_CALLS set to {self.MAX_TOOL_CALLS} from settings")
 
         self.llm = llm
         self.orchestrator = orchestrator
@@ -168,6 +174,16 @@ class RAGAgent:
         self.graph = self._build_graph()
 
         self.logger.info("RAG Agent initialized successfully")
+
+    def _build_graph_with_wrapper(self, wrap_tool_call=None):
+        """Build a compiled graph with an optional wrap_tool_call interceptor."""
+        workflow = StateGraph(AgentState)
+        workflow.add_node("agent", self._agent_node)
+        workflow.add_node("tools", ToolNode(ALL_TOOLS, wrap_tool_call=wrap_tool_call))
+        workflow.set_entry_point("agent")
+        workflow.add_conditional_edges("agent", self._should_continue, {"continue": "tools", "end": END})
+        workflow.add_edge("tools", "agent")
+        return workflow.compile()
 
     def _build_graph(self) -> StateGraph:
         """Build the LangGraph workflow"""
@@ -257,7 +273,8 @@ class RAGAgent:
         self.logger.debug("No tool calls, ending")
         return "end"
 
-    def invoke(self, query: str, chat_history: List[Dict[str, Any]] = None) -> tuple[str, List[Dict[str, Any]]]:
+    def invoke(self, query: str, chat_history: List[Dict[str, Any]] = None,
+               anonymized_only: bool = False) -> tuple[str, List[Dict[str, Any]]]:
         """
         Execute the agent with a user query and conversation context.
 
@@ -325,13 +342,29 @@ class RAGAgent:
             "sources": []
         }
 
-        # Run the graph
+        # Append anonymized mode rules to prompt if needed
+        if anonymized_only:
+            self._current_prompt = self._current_prompt + ANONYMIZED_MODE_RULES
+
+        # Run the graph with anonymized mode bound to this invocation
+        inv_id = str(uuid.uuid4())
+        set_anonymized_mode(anonymized_only, invocation_id=inv_id)
+        bind_invocation_to_thread(inv_id)
+
+        # Build graph with wrap_tool_call to bind invocation to ToolNode's executor threads
+        def _wrap_tool(request, execute):
+            bind_invocation_to_thread(inv_id)
+            return execute(request)
+
+        graph = self._build_graph_with_wrapper(_wrap_tool)
+
         try:
-            final_state = self.graph.invoke(initial_state)
+            final_state = graph.invoke(initial_state)
         except Exception as e:
             self.logger.error(f"Agent execution failed: {str(e)}", exc_info=True)
             return f"I encountered an error while processing your request: {str(e)}", []
         finally:
+            set_anonymized_mode(False, invocation_id=inv_id)
             # Always restore defaults so the next invocation starts clean
             self._current_llm_with_tools = self.llm_with_tools
             self._current_prompt = AGENT_SYSTEM_PROMPT
@@ -344,7 +377,8 @@ class RAGAgent:
         return answer, sources
 
     def invoke_with_steps(
-        self, query: str, chat_history: List[Dict[str, Any]] = None, trace_level: str = "full"
+        self, query: str, chat_history: List[Dict[str, Any]] = None, trace_level: str = "full",
+        anonymized_only: bool = False,
     ) -> Generator:
         """Execute agent, yielding AgentStep and token events in real-time.
 
@@ -413,9 +447,34 @@ class RAGAgent:
         handler = AgentStreamHandler(q, trace_level)
         result_holder: dict = {"answer": None, "sources": None, "error": None}
 
+        # Append anonymized mode rules to prompt if needed
+        if anonymized_only:
+            self._current_prompt = self._current_prompt + ANONYMIZED_MODE_RULES
+
+        # Create a unique invocation ID for this request
+        inv_id = str(uuid.uuid4())
+        set_anonymized_mode(anonymized_only, invocation_id=inv_id)
+
+        # Build a graph with wrap_tool_call that binds the invocation ID
+        # to whichever thread ToolNode's executor uses to run the tool.
+        def _wrap_tool(request, execute):
+            bind_invocation_to_thread(inv_id)
+            return execute(request)
+
+        anon_tool_node = ToolNode(ALL_TOOLS, wrap_tool_call=_wrap_tool)
+        # Build a temporary graph with this tool node
+        _workflow = StateGraph(AgentState)
+        _workflow.add_node("agent", self._agent_node)
+        _workflow.add_node("tools", anon_tool_node)
+        _workflow.set_entry_point("agent")
+        _workflow.add_conditional_edges("agent", self._should_continue, {"continue": "tools", "end": END})
+        _workflow.add_edge("tools", "agent")
+        _graph = _workflow.compile()
+
         def run_graph():
+            bind_invocation_to_thread(inv_id)
             try:
-                final_state = self.graph.invoke(
+                final_state = _graph.invoke(
                     initial_state, config={"callbacks": [handler]}
                 )
                 answer, sources = self._extract_response(final_state)
@@ -424,6 +483,7 @@ class RAGAgent:
             except Exception as e:
                 result_holder["error"] = e
             finally:
+                set_anonymized_mode(False, invocation_id=inv_id)
                 self._current_llm_with_tools = self.llm_with_tools
                 self._current_prompt = AGENT_SYSTEM_PROMPT
                 q.put(("done", None))

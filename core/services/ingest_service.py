@@ -42,20 +42,8 @@ class IngestService(BaseService):
         llm_provider: LLMProvider,
         graph_repo: Optional[GraphRepository] = None,
         search_client: Optional[Any] = None,
+        name_list_service=None,
     ):
-        """
-        Initialize ingest service with dependencies.
-
-        Args:
-            metadata_repo: Repository for file metadata operations
-            blob_repo: Repository for blob storage operations
-            vector_store: Azure AI Search vector store
-            text_splitter: Text chunking utility
-            file_processor: Multi-format document processor
-            dedup_service: Deduplication service
-            llm_provider: The centralized LLM provider
-            graph_repo: Optional Cosmos DB Gremlin graph repository
-        """
         super().__init__("ingest_service")
 
         self.metadata_repo = metadata_repo
@@ -67,6 +55,19 @@ class IngestService(BaseService):
         self.llm_provider = llm_provider
         self.graph_repo = graph_repo
         self.search_client = search_client
+        self.name_list_service = name_list_service
+
+    def _patch_anonymization_field(self, chunk_ids: list, is_anonymized: str) -> None:
+        """Patch the top-level 'is_anonymized' field on indexed chunks."""
+        if not self.search_client or not chunk_ids:
+            return
+        try:
+            batch = [{"id": cid, "is_anonymized": is_anonymized, "@search.action": "merge"} for cid in chunk_ids]
+            for i in range(0, len(batch), 500):
+                self.search_client.upload_documents(documents=batch[i:i+500])
+            self.logger.debug(f"Patched is_anonymized={is_anonymized} on {len(chunk_ids)} chunks")
+        except Exception as e:
+            self.logger.warning(f"Failed to patch is_anonymized field: {e}")
 
     def ingest_and_index(
         self,
@@ -214,20 +215,24 @@ class IngestService(BaseService):
             self.blob_repo.upload(file.getvalue(), blob_name)
             _cb("upload", "done", f"{len(file.getvalue()) // 1024} KB uploaded")
 
-            # 4. Add metadata to chunks
+            # 4. Add metadata to chunks (ORIGINAL)
             chunk_ids = []
             for doc in documents:
                 doc_id = str(uuid.uuid4())
                 doc.metadata.update({
                     'document_id': doc_id, 'file_hash': file_hash,
-                    'original_filename': file.name, 'upload_timestamp': datetime.utcnow().isoformat()
+                    'original_filename': file.name, 'upload_timestamp': datetime.utcnow().isoformat(),
+                    'is_anonymized': 'false',
                 })
                 chunk_ids.append(doc_id)
 
             # 5. Chunk and index
             _cb("chunk", "start", "Chunking & indexing")
             chunks = self.text_splitter.split_documents(documents)
-            self.vector_store.add_documents(chunks)
+            for chunk in chunks:
+                chunk.metadata['is_anonymized'] = 'false'
+            indexed_ids = self.vector_store.add_documents(chunks)
+            self._patch_anonymization_field(indexed_ids, 'false')
             _cb("chunk", "done", f"{len(chunks)} chunks indexed")
 
             # 6. Prepare metadata object
@@ -241,7 +246,7 @@ class IngestService(BaseService):
                 chunk_ids=chunk_ids,
                 status='indexed',
                 upload_timestamp=datetime.utcnow().isoformat(),
-                processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"}
+                processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"},
             )
 
             # 7. Enrichment Steps
@@ -273,6 +278,19 @@ class IngestService(BaseService):
                 except Exception as e:
                     self.logger.warning(f"Dynamic graph extraction failed for {file_hash}, continuing: {e}")
 
+            # 7d. Name discovery for anonymization v2 (best-effort, no redaction)
+            if self.name_list_service:
+                try:
+                    _cb("anonymize", "start", "Discovering candidate names")
+                    text_for_discovery = " ".join([d.page_content for d in documents])
+                    candidates = self.name_list_service.discover_names_from_text(
+                        text_for_discovery, file_hash
+                    )
+                    _cb("anonymize", "done", f"{len(candidates)} candidate names found")
+                except Exception as e:
+                    self.logger.warning(f"Name discovery failed for {file_hash}: {e}")
+                    _cb("anonymize", "done", "Discovery skipped")
+
             # 8. Save final metadata
             self.metadata_repo.save(file_metadata.to_dict())
 
@@ -293,6 +311,21 @@ class IngestService(BaseService):
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
+
+    def _quick_extract_client_name(self, documents: list) -> Optional[str]:
+        """Single fast LLM call on first 2000 chars to get client name for anonymization."""
+        try:
+            text = " ".join([d.page_content for d in documents])[:2000]
+            fast_llm = self.llm_provider.get_llm("fast")
+            prompt = (
+                "Extract ONLY the client/company name (not the service provider). "
+                "Return just the name, nothing else. If none found, return 'UNKNOWN'.\n\n" + text
+            )
+            result = fast_llm.invoke(prompt).content.strip().strip('"\'')
+            return result if result and result != "UNKNOWN" else None
+        except Exception as e:
+            self.logger.warning(f"Quick client name extraction failed: {e}")
+            return None
 
     def _retrieve_chunks_for_file(self, file_hash: str, filename: str, min_chunks: int = 3) -> list:
         """Retrieve chunks for a specific file using multiple search strategies.
