@@ -39,6 +39,12 @@ const statusColors: Record<string, "green" | "gray" | "red"> = {
   failed: "red",
 };
 
+const statusIcons: Record<string, string> = {
+  indexed: "\u2713",
+  pending: "\u23F3",
+  failed: "\u2717",
+};
+
 /** Count how many enrichment steps have been completed. */
 function enrichmentCount(f: DocumentMeta): number {
   let count = 0;
@@ -249,7 +255,7 @@ export default function FileTable({
                   </td>
                   <td className="px-4 py-3">
                     <Badge color={statusColors[f.status ?? ""] ?? "gray"}>
-                      {f.status ?? "unknown"}
+                      {statusIcons[f.status ?? ""] ?? ""} {f.status ?? "unknown"}
                     </Badge>
                   </td>
                   {devMode && (
@@ -296,7 +302,7 @@ export default function FileTable({
               Previous
             </button>
             <span className="flex items-center px-2 text-gray-600">
-              {page} / {totalPages}
+              Page {page} of {totalPages}
             </span>
             <button
               disabled={page >= totalPages}
