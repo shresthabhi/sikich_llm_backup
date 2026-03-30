@@ -1,10 +1,11 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import {
   extractCandidates,
   approveRedactNames,
   addDnrName,
   deleteRedactName,
   runAnonymization,
+  getExtractionProgress,
 } from "@/api/anonymization";
 import { searchDocuments } from "@/api/documents";
 import type { DocumentMeta } from "@/types/api";
@@ -51,6 +52,9 @@ export default function CandidateExtractor() {
 
   // ── Group collapse state ──
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+
+  // ── Progress tracking ──
+  const [extractPercent, setExtractPercent] = useState(0);
 
   // ── Anonymization state ──
   const [anonymizing, setAnonymizing] = useState(false);
@@ -133,7 +137,19 @@ export default function CandidateExtractor() {
     });
   };
 
-  // ── Extract ──
+  // ── Extract (background with polling) ──
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  // Clean up polling on unmount
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
   const handleExtract = async () => {
     if (selectedFiles.size === 0) return;
     setExtracting(true);
@@ -142,22 +158,59 @@ export default function CandidateExtractor() {
     setDnrNames([]);
     setAnonResult(null);
     setAnonError(null);
-    setExtractProgress(`Extracting names from ${selectedFiles.size} file(s)...`);
+    setExtractProgress(`Starting extraction for ${selectedFiles.size} file(s)...`);
 
     try {
-      const result = await extractCandidates([...selectedFiles], forceExtract);
-      setCandidates(result.candidates);
-      setSelectedCandidates(new Set(result.candidates.map((c) => c.name)));
-      setExtractProgress(
-        `Found ${result.candidates.length} candidate name(s) across ${result.per_file.length} file(s)`,
-      );
-      setPhase("approve");
+      // This returns immediately — extraction runs in background
+      await extractCandidates([...selectedFiles], forceExtract);
+
+      // Poll for progress every 3 seconds
+      pollRef.current = setInterval(async () => {
+        try {
+          const progress = await getExtractionProgress();
+          const status = progress.status as string;
+          const current = (progress.current as number) || 0;
+          const total = (progress.total as number) || selectedFiles.size;
+          const filename = (progress.current_filename as string) || "";
+          const totalCandidates = (progress.total_candidates as number) || 0;
+
+          if (status === "running") {
+            setExtractPercent(total > 0 ? Math.round((current / total) * 100) : 0);
+            setExtractProgress(
+              `Processing file ${current}/${total}${filename ? `: ${filename}` : ""}... (${totalCandidates} candidates so far)`,
+            );
+          } else if (status === "completed") {
+            setExtractPercent(100);
+            stopPolling();
+            const candidates = (progress.candidates ?? []) as CandidateInfo[];
+            setCandidates(candidates);
+            setSelectedCandidates(new Set(candidates.map((c: CandidateInfo) => c.name)));
+            setExtractProgress(
+              `Found ${totalCandidates} candidate name(s) across ${total} file(s)`,
+            );
+            setPhase("approve");
+            setExtracting(false);
+            // Reload files to pick up entities_extracted tags
+            searchDocuments({ page: 1, page_size: 100 })
+              .then((r) => setFiles(r.items))
+              .catch(() => {});
+          } else if (status === "failed") {
+            stopPolling();
+            setExtractProgress(
+              `Extraction failed: ${(progress.error as string) || "Unknown error"}`,
+            );
+            setExtracting(false);
+          }
+        } catch {
+          // Poll failed (maybe server restarting) — keep trying
+        }
+      }, 3000);
     } catch (err) {
       setExtractProgress(
         `Extraction failed: ${err instanceof Error ? err.message : "Unknown error"}`,
       );
+      setExtracting(false);
     }
-    setExtracting(false);
   };
 
   // ── Approve selected ──
@@ -364,6 +417,7 @@ export default function CandidateExtractor() {
                 filteredFiles.map((f) => {
                   const ext = (f.file_type ?? "").toLowerCase().replace(".", "");
                   const badgeColor = FILE_TYPE_COLORS[ext] ?? "bg-gray-100 text-gray-600";
+                  const isExtracted = !!f.processing_versions?.entities_extracted;
                   return (
                     <label
                       key={f.file_hash}
@@ -384,6 +438,11 @@ export default function CandidateExtractor() {
                       <span className="shrink-0 text-xs text-gray-400">
                         {formatFileSize(f.file_size)}
                       </span>
+                      {isExtracted && (
+                        <span className="shrink-0 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700" title="Entities already extracted">
+                          extracted
+                        </span>
+                      )}
                     </label>
                   );
                 })
@@ -447,7 +506,17 @@ export default function CandidateExtractor() {
         </div>
 
         {extractProgress && (
-          <p className="mt-1 text-xs text-gray-500">{extractProgress}</p>
+          <div className="mt-2">
+            <p className="text-xs text-gray-500">{extractProgress}</p>
+            {extracting && (
+              <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-gray-200">
+                <div
+                  className="h-full rounded-full bg-blue-500 transition-all duration-500"
+                  style={{ width: `${Math.max(extractPercent, 2)}%` }}
+                />
+              </div>
+            )}
+          </div>
         )}
       </div>
 
