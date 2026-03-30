@@ -5,8 +5,14 @@ import {
   approveRedactNames,
   deleteRedactName,
   addDnrName,
+  bulkDeleteRedactNames,
+  bulkMoveToDnr,
+  updateRedactNameLabel,
 } from "@/api/anonymization";
 import type { RedactName } from "@/types/anonymization";
+import { useToast } from "@/components/ui/Toast";
+
+const ENTITY_LABELS = ["ORG", "PERSON", "EMAIL", "PHONE", "DATE", "ADDRESS", "MONEY", "PERCENTAGE"];
 
 const LABEL_COLORS: Record<string, string> = {
   ORG: "bg-purple-100 text-purple-700",
@@ -37,6 +43,7 @@ function groupByLabel(items: RedactName[]) {
 }
 
 export default function PendingApprovalList() {
+  const { toast } = useToast();
   const [names, setNames] = useState<RedactName[]>([]);
   const [loading, setLoading] = useState(true);
   const [newName, setNewName] = useState("");
@@ -68,21 +75,56 @@ export default function PendingApprovalList() {
 
   const handleApprove = async () => {
     if (selected.size === 0) return;
+    const count = selected.size;
     await approveRedactNames([...selected]);
     setSelected(new Set());
     load();
+    toast("success", `${count} name(s) approved`);
   };
 
   const handleDelete = async (name: string) => {
+    const scrollPos = window.scrollY;
     await deleteRedactName(name);
     selected.delete(name);
     setSelected(new Set(selected));
-    load();
+    await load();
+    requestAnimationFrame(() => window.scrollTo(0, scrollPos));
   };
 
   const handleMoveToDnr = async (name: string) => {
+    const scrollPos = window.scrollY;
     await addDnrName(name, "Moved from redact list");
-    load();
+    await load();
+    requestAnimationFrame(() => window.scrollTo(0, scrollPos));
+  };
+
+  const handleBulkDelete = async () => {
+    if (selected.size === 0) return;
+    const count = selected.size;
+    const scrollPos = window.scrollY;
+    await bulkDeleteRedactNames([...selected]);
+    setSelected(new Set());
+    await load();
+    requestAnimationFrame(() => window.scrollTo(0, scrollPos));
+    toast("success", `${count} name(s) deleted`);
+  };
+
+  const handleBulkDnr = async () => {
+    if (selected.size === 0) return;
+    const count = selected.size;
+    const scrollPos = window.scrollY;
+    await bulkMoveToDnr([...selected]);
+    setSelected(new Set());
+    await load();
+    requestAnimationFrame(() => window.scrollTo(0, scrollPos));
+    toast("success", `${count} name(s) moved to DNR`);
+  };
+
+  const handleLabelChange = async (name: string, newLabel: string) => {
+    const scrollPos = window.scrollY;
+    await updateRedactNameLabel(name, newLabel);
+    await load();
+    requestAnimationFrame(() => window.scrollTo(0, scrollPos));
   };
 
   const toggleSelect = (name: string) => {
@@ -135,18 +177,32 @@ export default function PendingApprovalList() {
         </button>
       </div>
 
-      {/* Bulk approve bar */}
+      {/* Bulk actions bar */}
       {selected.size > 0 && (
-        <div className="flex items-center justify-between rounded-lg bg-blue-50 px-4 py-2">
+        <div className="sticky top-0 z-10 flex items-center gap-2 rounded-lg bg-blue-50 px-4 py-2 shadow-sm">
           <span className="text-sm text-blue-700">
             {selected.size} name(s) selected
           </span>
-          <button
-            onClick={handleApprove}
-            className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700"
-          >
-            Approve Selected ({selected.size})
-          </button>
+          <div className="ml-auto flex gap-2">
+            <button
+              onClick={handleApprove}
+              className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700"
+            >
+              Approve
+            </button>
+            <button
+              onClick={handleBulkDnr}
+              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            >
+              Move to DNR
+            </button>
+            <button
+              onClick={handleBulkDelete}
+              className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+            >
+              Delete
+            </button>
+          </div>
         </div>
       )}
 
@@ -154,7 +210,12 @@ export default function PendingApprovalList() {
       {loading ? (
         <p className="text-sm text-gray-500">Loading...</p>
       ) : names.length === 0 ? (
-        <p className="text-sm text-gray-400">No pending names to review.</p>
+        <div className="rounded-lg border border-dashed border-gray-300 p-6 text-center">
+          <p className="text-sm text-gray-400">No pending names to review.</p>
+          <p className="mt-1 text-xs text-gray-400">
+            Go to the <strong>Extract Names</strong> tab to discover entities from your documents.
+          </p>
+        </div>
       ) : (
         <div className="space-y-3">
           {sortedLabels.map((label) => {
@@ -205,6 +266,16 @@ export default function PendingApprovalList() {
                           className="h-4 w-4 rounded border-gray-300"
                         />
                         <span className="flex-1 font-medium">{n.name}</span>
+                        <select
+                          value={n.entity_label}
+                          onChange={(e) => handleLabelChange(n.name, e.target.value)}
+                          className="rounded border border-gray-200 px-1.5 py-0.5 text-xs text-gray-600"
+                          title="Change entity type"
+                        >
+                          {ENTITY_LABELS.map((l) => (
+                            <option key={l} value={l}>{l}</option>
+                          ))}
+                        </select>
                         <span className="text-xs text-gray-400">{n.source_type}</span>
                         <button
                           onClick={() => handleMoveToDnr(n.name)}
