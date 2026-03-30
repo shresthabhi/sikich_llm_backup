@@ -106,6 +106,16 @@ export default function ChatPage() {
       </div>
 
       <MessageList />
+
+      {ask.isError && (
+        <div className="mx-4 mb-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">
+          Query failed: {ask.error?.message || "Unknown error"}.{" "}
+          <button onClick={() => ask.reset()} className="font-medium underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <ChatInput onSend={(q) => ask.mutate(q)} />
     </div>
   );
