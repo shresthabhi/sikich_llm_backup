@@ -40,6 +40,34 @@ export function deleteRedactName(name: string): Promise<{ deleted: string }> {
   });
 }
 
+export function bulkDeleteRedactNames(
+  names: string[],
+): Promise<{ deleted: string[]; failed: string[] }> {
+  return apiFetch(`/anonymization/redact-names/bulk-delete`, {
+    method: "POST",
+    body: JSON.stringify({ names }),
+  });
+}
+
+export function bulkMoveToDnr(
+  names: string[],
+): Promise<{ moved: string[]; failed: Array<{ name: string; reason: string }> }> {
+  return apiFetch(`/anonymization/redact-names/bulk-dnr`, {
+    method: "POST",
+    body: JSON.stringify({ names }),
+  });
+}
+
+export function updateRedactNameLabel(
+  name: string,
+  entityLabel: string,
+): Promise<{ name: string; entity_label: string }> {
+  return apiFetch(`/anonymization/redact-names/${encodeURIComponent(name)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name, entity_label: entityLabel }),
+  });
+}
+
 /* ── Do Not Redact Names ───────────────────────────── */
 
 export function listDnrNames(): Promise<DnrName[]> {
@@ -74,6 +102,10 @@ export function extractCandidates(
   });
 }
 
+export function getExtractionProgress(): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`/anonymization/extraction-progress`);
+}
+
 /* ── Run Anonymization ─────────────────────────────── */
 
 export function runAnonymization(
@@ -87,6 +119,10 @@ export function runAnonymization(
       version: version || null,
     }),
   });
+}
+
+export function getAnonymizationProgress(): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`/anonymization/anonymization-progress`);
 }
 
 /* ── Status ────────────────────────────────────────── */
