@@ -1,8 +1,11 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import Modal from "@/components/ui/Modal";
+import { useToast } from "@/components/ui/Toast";
 import {
   cleanupAnonymization,
   runAnonymization,
   getAnonymizationStatus,
+  getAnonymizationProgress,
 } from "@/api/anonymization";
 import { searchDocuments } from "@/api/documents";
 import type {
@@ -47,11 +50,15 @@ export default function CleanupPanel() {
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<RunAnonymizationResult | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [runProgress, setRunProgress] = useState("");
+  const [runPercent, setRunPercent] = useState(0);
+  const runPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // ── Cleanup state ──
   const [cleanupResult, setCleanupResult] = useState<CleanupResult | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const { toast } = useToast();
 
   // ── Load status + files ──
   const loadStatus = async () => {
@@ -105,22 +112,69 @@ export default function CleanupPanel() {
 
   const deselectAll = () => setSelectedFiles(new Set());
 
-  // ── Run anonymization ──
+  // ── Run anonymization (background with polling) ──
+  const stopRunPolling = useCallback(() => {
+    if (runPollRef.current) {
+      clearInterval(runPollRef.current);
+      runPollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopRunPolling(), [stopRunPolling]);
+
   const handleRunAnonymization = async () => {
     setRunning(true);
     setRunResult(null);
     setRunError(null);
+    setRunProgress("Starting anonymization...");
     try {
       const hashes = selectedFiles.size > 0 ? [...selectedFiles] : undefined;
-      const result = await runAnonymization(hashes, version || undefined);
-      setRunResult(result);
-      loadStatus();
+      await runAnonymization(hashes, version || undefined);
+
+      // Poll for progress
+      runPollRef.current = setInterval(async () => {
+        try {
+          const progress = await getAnonymizationProgress();
+          const pStatus = progress.status as string;
+          const current = (progress.current as number) || 0;
+          const total = (progress.total as number) || 0;
+          const filename = (progress.current_filename as string) || "";
+          const processed = (progress.processed as number) || 0;
+
+          if (pStatus === "running") {
+            setRunPercent(total > 0 ? Math.round((current / total) * 100) : 0);
+            setRunProgress(
+              `Anonymizing file ${current}/${total}${filename ? `: ${filename}` : ""}... (${processed} done)`,
+            );
+          } else if (pStatus === "completed") {
+            setRunPercent(100);
+            stopRunPolling();
+            setRunProgress("");
+            setRunResult({
+              version: (progress.version as string) || "",
+              files_processed: (progress.processed as number) || 0,
+              files_skipped: (progress.skipped as number) || 0,
+              files_failed: (progress.failed as number) || 0,
+              details: [],
+            });
+            setRunning(false);
+            loadStatus();
+            loadFiles();
+          } else if (pStatus === "failed") {
+            stopRunPolling();
+            setRunError((progress.error as string) || "Anonymization failed");
+            setRunProgress("");
+            setRunning(false);
+          }
+        } catch {
+          // Poll failed — keep trying
+        }
+      }, 3000);
     } catch (err) {
-      setRunError(
-        err instanceof Error ? err.message : "Anonymization failed",
-      );
+      setRunError(err instanceof Error ? err.message : "Anonymization failed");
+      setRunning(false);
+      setRunProgress("");
     }
-    setRunning(false);
   };
 
   // ── Cleanup ──
@@ -340,6 +394,18 @@ export default function CleanupPanel() {
           )}
         </button>
 
+        {runProgress && (
+          <div className="mt-2">
+            <p className="text-xs text-gray-500">{runProgress}</p>
+            <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-gray-200">
+              <div
+                className="h-full rounded-full bg-blue-500 transition-all duration-500"
+                style={{ width: `${Math.max(runPercent, 2)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {runError && (
           <p className="mt-2 text-xs text-red-600">{runError}</p>
         )}
@@ -367,31 +433,46 @@ export default function CleanupPanel() {
           and DNR names. Full reset. This cannot be undone.
         </p>
 
-        {!confirmCleanup ? (
-          <button
-            onClick={() => setConfirmCleanup(true)}
-            className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
-          >
-            Cleanup...
-          </button>
-        ) : (
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-red-600">Are you sure?</span>
-            <button
-              onClick={handleCleanup}
-              disabled={cleaning}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-            >
-              {cleaning ? "Cleaning..." : "Confirm Cleanup"}
-            </button>
-            <button
-              onClick={() => setConfirmCleanup(false)}
-              className="rounded-lg px-3 py-2 text-sm text-gray-500 hover:bg-gray-100"
-            >
-              Cancel
-            </button>
+        <button
+          onClick={() => setConfirmCleanup(true)}
+          className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
+        >
+          Cleanup...
+        </button>
+
+        <Modal open={confirmCleanup} onClose={() => setConfirmCleanup(false)} title="Confirm Full Cleanup">
+          <div className="space-y-3">
+            <p className="text-sm text-gray-600">
+              This will permanently delete:
+            </p>
+            <ul className="text-sm text-red-700 list-disc pl-5 space-y-1">
+              <li>All anonymized chunks from search index</li>
+              <li>All anonymized blobs from storage</li>
+              <li>All anonymization metadata on files</li>
+              <li>All names in the redact list</li>
+              <li>All names in the DNR list</li>
+            </ul>
+            <p className="text-sm font-medium text-red-700">
+              This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setConfirmCleanup(false)} className="rounded-lg px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  setConfirmCleanup(false);
+                  await handleCleanup();
+                  toast("success", "Cleanup complete");
+                }}
+                disabled={cleaning}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {cleaning ? "Cleaning..." : "Confirm Cleanup"}
+              </button>
+            </div>
           </div>
-        )}
+        </Modal>
 
         {cleanupResult && (
           <div className="mt-3 rounded-lg bg-red-50 p-3 text-sm">
