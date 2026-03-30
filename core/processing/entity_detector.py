@@ -122,11 +122,29 @@ class StructuredDetectors:
 
     PAREN_NUM_RE = re.compile(r'^\(\d{1,3}\)$')
 
+    # ── CODED CLIENT NAMES ──
+    # Matches: "Client 83", "Client 5", "Vendor 1", "Partner A", "Company X"
+    CODED_NAME_RE = re.compile(
+        r'\b(Client|Vendor|Partner|Company)\s+(\d+|[A-Z])\b',
+        re.IGNORECASE,
+    )
+
     @classmethod
     def detect_all(cls, text: str) -> List[Entity]:
         """Run all structured detectors, return Entity list."""
         entities: List[Entity] = []
         seen_spans: Set[tuple] = set()
+
+        # CODED CLIENT NAMES (Client 83, Vendor 1, etc.)
+        for m in cls.CODED_NAME_RE.finditer(text):
+            span = m.group()
+            # Skip if it's inside brackets like [CLIENT 1] — that's an existing placeholder
+            if m.start() > 0 and text[m.start() - 1] == '[':
+                continue
+            entities.append(Entity(
+                span, "ORG", m.start(), m.end(), 0.95, "structured"
+            ))
+            seen_spans.add((m.start(), m.end()))
 
         # EMAIL
         for m in cls.EMAIL_RE.finditer(text):
@@ -255,8 +273,11 @@ class NERFilter:
                     confidence=ent.confidence, source=ent.source,
                 )
 
-            # Reject placeholders
+            # Reject bracket placeholders: [CLIENT], [ENTITY_001], [CLIENT 1], etc.
             if text.startswith("[") and text.endswith("]"):
+                continue
+            # Also reject if the entity is inside brackets in the original text
+            if ent.start > 0 and full_text[ent.start - 1] == '[':
                 continue
 
             kept.append(ent)
@@ -465,8 +486,8 @@ class EntityDetectionPipeline(BaseService):
         text = re.sub(r'\b\d{4}[/\-]\d{1,2}[/\-]\d{1,2}\b', '', text)
         text = re.sub(r'\S+@\S+\.\S+', '', text)
         text = re.sub(r'https?://\S+', '', text)
-        text = re.sub(r'\[CLIENT\]|\[COMPANY\]|\[FINANCIAL_VALUE\]', '', text)
-        text = re.sub(r'\[EMAIL\]|\[PHONE\]|\[DATE\]|\[ADDRESS\]|\[PERCENTAGE\]', '', text)
+        # Remove all bracket placeholders: [CLIENT], [ENTITY_001], [CLIENT 1], etc.
+        text = re.sub(r'\[[A-Z][A-Z0-9_ ]*\]', '', text)
         lines = text.split('\n')
         cleaned = [l for l in lines if sum(1 for c in l if c.isalpha()) >= 3]
         text = '\n'.join(cleaned)
