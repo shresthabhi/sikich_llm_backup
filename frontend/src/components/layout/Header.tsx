@@ -1,10 +1,11 @@
 import { NavLink } from "react-router-dom";
+import JobsIndicator from "./JobsIndicator";
 
 const links = [
   { to: "/chat", label: "Chat" },
   { to: "/files", label: "Files" },
   { to: "/anonymization", label: "Anonymization" },
-  { to: "/explorer", label: "Explorer" },
+  // { to: "/explorer", label: "Explorer" },  // hidden — graph explorer not exposed to users
   // { to: "/documents", label: "Documents" },  // disabled for now
 ] as const;
 
@@ -19,23 +20,26 @@ export default function Header() {
           </span>
         </NavLink>
 
-        <nav className="flex gap-1">
-          {links.map((l) => (
-            <NavLink
-              key={l.to}
-              to={l.to}
-              className={({ isActive }) =>
-                `rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                  isActive
-                    ? "bg-blue-50 text-blue-700"
-                    : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
-                }`
-              }
-            >
-              {l.label}
-            </NavLink>
-          ))}
-        </nav>
+        <div className="flex items-center gap-3">
+          <nav className="flex gap-1">
+            {links.map((l) => (
+              <NavLink
+                key={l.to}
+                to={l.to}
+                className={({ isActive }) =>
+                  `rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                    isActive
+                      ? "bg-blue-50 text-blue-700"
+                      : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
+                  }`
+                }
+              >
+                {l.label}
+              </NavLink>
+            ))}
+          </nav>
+          <JobsIndicator />
+        </div>
       </div>
     </header>
   );
