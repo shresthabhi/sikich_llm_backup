@@ -15,7 +15,7 @@ from langgraph.prebuilt import ToolNode
 
 import uuid
 from .tools import ALL_TOOLS, set_orchestrator, TOOL_GROUPS, set_anonymized_mode, bind_invocation_to_thread
-from .prompts import AGENT_SYSTEM_PROMPT, build_prompt
+from .prompts import AGENT_SYSTEM_PROMPT, ANONYMIZED_MODE_RULES, build_prompt
 from .query_classifier import classify_query
 from ..utils.logger import setup_logger
 
@@ -342,6 +342,10 @@ class RAGAgent:
             "sources": []
         }
 
+        # Append anonymized mode rules to prompt if needed
+        if anonymized_only:
+            self._current_prompt = self._current_prompt + ANONYMIZED_MODE_RULES
+
         # Run the graph with anonymized mode bound to this invocation
         inv_id = str(uuid.uuid4())
         set_anonymized_mode(anonymized_only, invocation_id=inv_id)
@@ -442,6 +446,10 @@ class RAGAgent:
         q: Queue = Queue()
         handler = AgentStreamHandler(q, trace_level)
         result_holder: dict = {"answer": None, "sources": None, "error": None}
+
+        # Append anonymized mode rules to prompt if needed
+        if anonymized_only:
+            self._current_prompt = self._current_prompt + ANONYMIZED_MODE_RULES
 
         # Create a unique invocation ID for this request
         inv_id = str(uuid.uuid4())
