@@ -55,6 +55,7 @@ class Settings:
         self.cosmos_gremlin_key = os.getenv("COSMOS_GREMLIN_KEY")
         self.cosmos_gremlin_database = os.getenv("COSMOS_GREMLIN_DATABASE", "sikich-graph-db")
         self.cosmos_gremlin_graph = os.getenv("COSMOS_GREMLIN_GRAPH", "documents")
+        self.cosmos_gremlin_anon_graph = os.getenv("COSMOS_GREMLIN_ANON_GRAPH", "anonymized_documents")
 
         # Anonymization
         self.anonymization_enabled = os.getenv("ANONYMIZATION_ENABLED", "true").lower() == "true"
@@ -63,6 +64,8 @@ class Settings:
         self.redact_names_table = os.getenv("REDACT_NAMES_TABLE", "redactnames")
         self.dnr_names_table = os.getenv("DNR_NAMES_TABLE", "donotredactnames")
         self.anonymization_mapping_table = os.getenv("ANONYMIZATION_MAPPING_TABLE", "anonymizationmappings")
+        self.llm_extraction_enabled = os.getenv("ANONYMIZATION_LLM_EXTRACTION_ENABLED", "false").lower() == "true"
+        self.job_history_table = os.getenv("JOB_HISTORY_TABLE", "jobhistory")
 
         # Advanced Retrieval Configuration
         self.retrieval_query_rewriting_enabled = os.getenv("RETRIEVAL_QUERY_REWRITING_ENABLED", "false").lower() == "true"
