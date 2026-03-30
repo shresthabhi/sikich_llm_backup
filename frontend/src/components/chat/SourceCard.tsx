@@ -39,7 +39,8 @@ export default function SourceCard({
     <div className="rounded-lg border bg-gray-50 text-sm">
       <button
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-100"
+        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-100 rounded-t-lg transition-colors"
+        title="Click to expand source details"
       >
         <span className="font-medium text-gray-800 truncate">
           {source.filename}
