@@ -97,6 +97,7 @@ class AnonymizationServiceV2(BaseService):
         llm=None,
         existing_approved: Optional[Set[str]] = None,
         existing_dnr: Optional[Set[str]] = None,
+        use_llm_extraction: bool = False,
     ) -> List[Dict[str, Any]]:
         """Detect PII entities in text without any redaction.
 
@@ -105,6 +106,8 @@ class AnonymizationServiceV2(BaseService):
             llm: LLM for verification.
             existing_approved: Names already in the approved redact list (skip).
             existing_dnr: Names already in the do-not-redact list (skip).
+            use_llm_extraction: If True, also run _extract_llm_names() to catch
+                disguised names like "Client 1". Pluggable — controlled by env var.
 
         Returns:
             List of dicts: [{"name": str, "label": str, "source_type": str, "confidence": float}]
@@ -115,6 +118,26 @@ class AnonymizationServiceV2(BaseService):
 
         # Run entity detection pipeline (with LLM verification)
         entities = self.pipeline.detect(text, llm=llm)
+
+        # Optional: LLM name extraction (catches additional disguised names)
+        if use_llm_extraction and llm:
+            try:
+                llm_names = self._extract_llm_names(text, llm)
+                existing_texts = {e.text.lower() for e in entities}
+                for name in llm_names:
+                    if name.lower() not in skip_lower and name.lower() not in existing_texts:
+                        idx = text.lower().find(name.lower())
+                        if idx >= 0:
+                            original = text[idx:idx + len(name)]
+                            entities.append(Entity(
+                                text=original, label="ORG",
+                                start=idx, end=idx + len(name),
+                                confidence=0.80, source="llm",
+                            ))
+                            existing_texts.add(name.lower())
+                self.logger.debug(f"LLM extraction added {len(llm_names)} candidates")
+            except Exception as e:
+                self.logger.warning(f"LLM extraction failed (non-fatal): {e}")
 
         # Build result, filtering out existing approved/DNR
         seen: Dict[str, Dict[str, Any]] = {}
