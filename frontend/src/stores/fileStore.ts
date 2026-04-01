@@ -6,6 +6,7 @@ interface FileState {
   uploadProgress: "idle" | "uploading" | "done" | "error";
   devMode: boolean;
   uploadSession: UploadSessionState | null;
+  activeJobId: string | null;
 
   toggleHash: (hash: string) => void;
   selectAll: (hashes: string[]) => void;
@@ -17,6 +18,7 @@ interface FileState {
     name: string,
     updater: (f: UploadFileState) => UploadFileState,
   ) => void;
+  setActiveJobId: (id: string | null) => void;
 }
 
 export const useFileStore = create<FileState>((set) => ({
@@ -24,6 +26,7 @@ export const useFileStore = create<FileState>((set) => ({
   uploadProgress: "idle",
   devMode: false,
   uploadSession: null,
+  activeJobId: null,
 
   toggleHash: (hash) =>
     set((s) => {
@@ -42,6 +45,8 @@ export const useFileStore = create<FileState>((set) => ({
   toggleDevMode: () => set((s) => ({ devMode: !s.devMode })),
 
   setUploadSession: (uploadSession) => set({ uploadSession }),
+
+  setActiveJobId: (activeJobId) => set({ activeJobId }),
 
   updateUploadFile: (name, updater) =>
     set((s) => {

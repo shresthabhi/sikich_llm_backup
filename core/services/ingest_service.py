@@ -278,19 +278,6 @@ class IngestService(BaseService):
                 except Exception as e:
                     self.logger.warning(f"Dynamic graph extraction failed for {file_hash}, continuing: {e}")
 
-            # 7d. Name discovery for anonymization v2 (best-effort, no redaction)
-            if self.name_list_service:
-                try:
-                    _cb("anonymize", "start", "Discovering candidate names")
-                    text_for_discovery = " ".join([d.page_content for d in documents])
-                    candidates = self.name_list_service.discover_names_from_text(
-                        text_for_discovery, file_hash
-                    )
-                    _cb("anonymize", "done", f"{len(candidates)} candidate names found")
-                except Exception as e:
-                    self.logger.warning(f"Name discovery failed for {file_hash}: {e}")
-                    _cb("anonymize", "done", "Discovery skipped")
-
             # 8. Save final metadata
             self.metadata_repo.save(file_metadata.to_dict())
 

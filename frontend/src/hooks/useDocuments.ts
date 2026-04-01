@@ -9,6 +9,8 @@ import {
   bulkDelete,
   bulkTag,
   submitReprocess,
+  fetchUploadJob,
+  fetchRunningUploadJobs,
 } from "@/api/documents";
 import type {
   SearchParams,
@@ -21,6 +23,7 @@ import type {
   UploadEventHandler,
   UploadFileStage,
   UploadStepId,
+  UploadJob,
 } from "@/types/api";
 import { useFileStore } from "@/stores/fileStore";
 
@@ -101,7 +104,7 @@ export function useReprocess() {
 
 export function useUploadStream() {
   const qc = useQueryClient();
-  const { setUploadSession, setUploadProgress, updateUploadFile } = useFileStore();
+  const { setUploadSession, setUploadProgress, updateUploadFile, setActiveJobId } = useFileStore();
   const [isStreaming, setIsStreaming] = useState(false);
 
   const start = async (files: File[], tags?: string) => {
@@ -109,7 +112,8 @@ export function useUploadStream() {
     setUploadProgress("uploading");
 
     const handlers: UploadEventHandler = {
-      onStart: (_total, _fileNames) => {
+      onStart: (_total, _fileNames, jobId) => {
+        if (jobId) setActiveJobId(jobId);
         // Pre-populate all files as queued using the known files array
         setUploadSession({
           total: files.length,
@@ -160,6 +164,7 @@ export function useUploadStream() {
           setUploadSession({ ...current, processed, skipped, failed, done: true });
         }
         setUploadProgress("done");
+        setActiveJobId(null);
         qc.invalidateQueries({ queryKey: [DOCS_KEY] });
         setTimeout(() => setUploadProgress("idle"), 4000);
       },
@@ -175,4 +180,68 @@ export function useUploadStream() {
   };
 
   return { start, isStreaming };
+}
+
+/**
+ * Poll for a running upload job's progress. Use when the user navigated
+ * away during an upload and returns to the files tab.
+ */
+export function useUploadJobPoller() {
+  const qc = useQueryClient();
+  const { setUploadSession, setUploadProgress, setActiveJobId } = useFileStore();
+  const activeJobId = useFileStore((s) => s.activeJobId);
+  const isStreaming = useFileStore((s) => s.uploadProgress === "uploading");
+
+  // Poll for running upload jobs on mount (catches jobs started in a previous session)
+  const runningQuery = useQuery<{ jobs: UploadJob[]; count: number }>({
+    queryKey: ["upload-jobs", "running"],
+    queryFn: fetchRunningUploadJobs,
+    enabled: !activeJobId && !isStreaming,
+    refetchInterval: 5000,
+  });
+
+  // If we found a running job we didn't know about, adopt it
+  const runningJob = runningQuery.data?.jobs?.[0];
+  if (runningJob && !activeJobId && !isStreaming) {
+    setActiveJobId(runningJob.job_id);
+    setUploadProgress("uploading");
+    setUploadSession({
+      total: runningJob.progress_total,
+      processed: runningJob.items_processed,
+      skipped: runningJob.items_skipped,
+      failed: runningJob.items_failed,
+      files: [],
+      done: false,
+    });
+  }
+
+  // Poll the specific job for progress updates
+  useQuery<UploadJob>({
+    queryKey: ["upload-job", activeJobId],
+    queryFn: () => fetchUploadJob(activeJobId!),
+    enabled: !!activeJobId && !isStreaming,
+    refetchInterval: 3000,
+    select: (job: UploadJob) => {
+      const current = useFileStore.getState().uploadSession;
+      if (current) {
+        setUploadSession({
+          ...current,
+          processed: job.items_processed,
+          skipped: job.items_skipped,
+          failed: job.items_failed,
+          total: job.progress_total,
+          done: job.status !== "running",
+        });
+      }
+
+      if (job.status === "completed" || job.status === "failed") {
+        setUploadProgress(job.status === "completed" ? "done" : "error");
+        setActiveJobId(null);
+        qc.invalidateQueries({ queryKey: [DOCS_KEY] });
+        setTimeout(() => setUploadProgress("idle"), 4000);
+      }
+
+      return job;
+    },
+  });
 }

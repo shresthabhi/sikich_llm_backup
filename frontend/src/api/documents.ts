@@ -13,6 +13,7 @@ import type {
   ReprocessRequest,
   ReprocessResult,
   UploadEventHandler,
+  UploadJob,
 } from "@/types/api";
 
 /* ── List & Get ───────────────────────────────────────── */
@@ -136,7 +137,7 @@ export async function uploadDocumentsStream(
       try {
         const ev = JSON.parse(data);
         if (ev.type === "start") {
-          handlers.onStart(ev.total, []);
+          handlers.onStart(ev.total, [], ev.job_id ?? null);
         } else if (ev.type === "file_start") {
           handlers.onFileStart(ev.name, ev.index, ev.total);
         } else if (ev.type === "step_start") {
@@ -157,6 +158,16 @@ export async function uploadDocumentsStream(
       }
     }
   }
+}
+
+/* ── Upload Jobs ─────────────────────────────────────── */
+
+export function fetchUploadJob(jobId: string): Promise<UploadJob> {
+  return apiFetch<UploadJob>(`/jobs/upload/${jobId}`);
+}
+
+export function fetchRunningUploadJobs(): Promise<{ jobs: UploadJob[]; count: number }> {
+  return apiFetch<{ jobs: UploadJob[]; count: number }>("/jobs?job_type=upload&status=running");
 }
 
 /* ── Reprocess ───────────────────────────────────────── */
