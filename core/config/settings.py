@@ -79,6 +79,11 @@ class Settings:
         # Document Generation Configuration
         self.templates_dir = "templates"
 
+        # Presentation Generator Configuration
+        self.presentations_container = os.getenv("PRESENTATIONS_CONTAINER", "presentations")
+        self.presentations_table = os.getenv("PRESENTATIONS_TABLE", "presentation_templates")
+        self.presentations_deck_ttl_hours = int(os.getenv("PRESENTATIONS_DECK_TTL_HOURS", "48"))
+
         # Validate required settings
         self._validate()
 

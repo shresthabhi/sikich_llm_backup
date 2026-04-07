@@ -5,6 +5,7 @@ const links = [
   { to: "/chat", label: "Chat" },
   { to: "/files", label: "Files" },
   { to: "/anonymization", label: "Anonymization" },
+  { to: "/presentations", label: "Presentations" },
   // { to: "/explorer", label: "Explorer" },  // hidden — graph explorer not exposed to users
   // { to: "/documents", label: "Documents" },  // disabled for now
 ] as const;

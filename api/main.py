@@ -14,7 +14,7 @@ from api.config import API_TITLE, API_VERSION, API_DEBUG
 from api.middleware.cors import add_cors
 from api.middleware.error_handler import add_error_handlers
 from api.middleware.logging import RequestLoggingMiddleware
-from api.routers import anonymization, documents, graph, health, jobs, query, templates, reprocessing
+from api.routers import anonymization, documents, graph, health, jobs, presentations, query, templates, reprocessing
 
 # Basic logging setup so the access-log middleware has a handler.
 logging.basicConfig(
@@ -44,6 +44,7 @@ api_app.include_router(reprocessing.router)
 api_app.include_router(anonymization.router)
 api_app.include_router(jobs.router)
 api_app.include_router(graph.router)
+api_app.include_router(presentations.router)
 
 
 # --- Root Application ---

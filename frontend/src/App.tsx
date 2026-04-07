@@ -5,6 +5,7 @@ import FilesPage from "@/components/files/FilesPage";
 import DocumentsPage from "@/components/documents/DocumentsPage";
 import ExplorerPage from "@/components/graph/ExplorerPage";
 import AnonymizationPage from "@/components/anonymization/AnonymizationPage";
+import PresentationPage from "@/components/presentations/PresentationPage";
 import { ToastProvider } from "@/components/ui/Toast";
 
 export default function App() {
@@ -19,6 +20,7 @@ export default function App() {
             <Route path="/explorer" element={<ExplorerPage />} />
             <Route path="/documents" element={<DocumentsPage />} />
             <Route path="/anonymization" element={<AnonymizationPage />} />
+            <Route path="/presentations" element={<PresentationPage />} />
             <Route path="*" element={<Navigate to="/chat" replace />} />
           </Routes>
         </main>

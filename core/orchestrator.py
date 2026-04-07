@@ -241,6 +241,24 @@ class EnhancedAzureRAGOrchestrator:
         except Exception as e:
             self.logger.warning(f"Failed to initialize JobHistoryService: {e}")
 
+        # Initialize Presentation Service (optional — requires presentation modules)
+        self.presentation_service = None
+        try:
+            from .repositories.presentation_repository import PresentationRepository
+            from .services.presentation_service import PresentationService
+            pres_repo = PresentationRepository(
+                connection_string=self.settings.azure_storage_connection_string,
+                table_name=self.settings.presentations_table,
+                container_name=self.settings.presentations_container,
+            )
+            self.presentation_service = PresentationService(
+                llm_provider=self.llm,
+                repository=pres_repo,
+            )
+            self.logger.info("PresentationService initialized")
+        except Exception as e:
+            self.logger.warning(f"PresentationService not available: {e}")
+
         self.logger.info("EnhancedAzureRAGOrchestrator initialization complete")
 
     # =========================================================================
