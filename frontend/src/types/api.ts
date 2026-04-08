@@ -21,6 +21,7 @@ export interface DocumentMeta {
   extracted_entities: Record<string, unknown> | null;
   custom_fields: Record<string, unknown> | null;
   client_name: string | null;
+  document_category: string | null;
   processing_versions: Record<string, string> | null;
   anonymized_blob_name?: string;
   anonymized_chunk_ids?: string[];
@@ -166,6 +167,7 @@ export type UploadStepId =
   | "chunk"
   | "summary"
   | "entities"
+  | "classify"
   | "graph";
 
 export interface UploadStep {

@@ -88,6 +88,8 @@ class ReprocessingService(BaseService):
                         self.logger.warning("Dynamic graph extraction requested but graph_repo is not configured.")
                         failed.append({"file_hash": file_hash, "reason": "Graph repository not configured."})
                         continue
+                elif process_name == "classification":
+                    self.ingest_service._classify_document_type(file_hash, target_version, metadata_obj)
                 elif process_name == "anonymization":
                     nls = getattr(self.ingest_service, 'name_list_service', None)
                     if not nls:
@@ -114,6 +116,7 @@ class ReprocessingService(BaseService):
                         "long_summary": metadata_obj.long_summary,
                         "extracted_entities": metadata_obj.extracted_entities,
                         "client_name": metadata_obj.client_name,
+                        "document_category": metadata_obj.document_category,
                         "processing_versions": metadata_obj.processing_versions,
                     }
                     # Re-chunking replaces chunk_ids — persist the updated list
@@ -207,6 +210,13 @@ class ReprocessingService(BaseService):
             chunk.metadata['is_anonymized'] = 'true'
         anon_indexed_ids = ingest.vector_store.add_documents(anon_chunks)
         ingest._patch_anonymization_field(anon_indexed_ids, 'true')
+
+        # Carry over document_category to anonymized chunks so they're filterable
+        if metadata_obj.document_category and ingest.search_client:
+            try:
+                ingest._patch_chunk_field(anon_indexed_ids, "document_category", metadata_obj.document_category)
+            except Exception as e:
+                self.logger.warning(f"Failed to patch document_category on anon chunks: {e}")
 
         # 6. Update metadata in place
         metadata_obj.anonymized_blob_name = anon_blob_name

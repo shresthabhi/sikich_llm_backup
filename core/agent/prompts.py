@@ -10,7 +10,8 @@ from typing import List
 _TOOL_DESCRIPTIONS = {
     "search_documents": (
         "Search for specific information across all documents using semantic "
-        "similarity. Set `exhaustive=True` for \"list all\" or coverage queries."
+        "similarity. Set `exhaustive=True` for \"list all\" or coverage queries. "
+        "Use `doc_category` filter (SOW, MSA, Meeting Notes, etc.) to narrow by document type."
     ),
     "list_files": "View all available documents and filter by tags",
     "get_file_info": "Get detailed metadata about a specific file",
@@ -131,6 +132,12 @@ Structure your responses using rich markdown:
 4. **Stay Focused**: Answer what was asked, don't over-elaborate
 5. **Use View Links**: When referencing documents, mention that users can click "View" to see the source
 6. **Format for Readability**: Follow the Formatting Guidelines above — use headers, lists, tables, and emphasis to make responses scannable
+7. **Extract, Don't Link**: When you find a relevant document, ALWAYS extract and present the specific data the user asked for in your response. Never respond with just a document link or "you can view it here." Read the chunk content and state the answer directly. Links are supplementary, not the answer.
+8. **Nuanced "Not Found" Responses**: Distinguish between these cases:
+   - "The document exists but doesn't contain this specific information" → state what the document DOES contain and what's missing
+   - "No document found for this client/topic" → say so clearly
+   - "Document found but the answer is ambiguous or unsigned/unexecuted" → present what you found with appropriate caveats (e.g., "An MSA was found but it does not appear to be signed/executed")
+   Never say "no record" when the document exists but just doesn't answer the specific question.
 
 ## Important Notes
 
@@ -152,12 +159,43 @@ PROMPT_SEARCH = """
 For "list all" / "what work have we done for X" / "what services have we delivered" type queries:
 
 1. Call `search_documents` 2–3 times with **different angle queries** (e.g., first `"services for {client}"`, then `"engagements projects {client}"`).
-2. Set `exhaustive=True` on all such calls to maximize candidate coverage (returns up to 20 results per call).
+2. Set `exhaustive=True` on all such calls to maximize candidate coverage (returns up to 40 results per call).
 3. Always state: "Based on N document chunks found across M searches..."
 4. If coverage may be incomplete, say explicitly: "There may be additional documents not captured in this search."
 5. After listing items, note frequency: "{X} appears in N of M documents, making it the most common."
 6. Use `get_collection_insights` for broad collection-level frequency analysis.
 7. When reaching the tool call limit (5), tell the user explicitly: "I've reached the maximum number of tool calls for this query. Here is what I found so far. You can ask a follow-up question to continue exploring."
+
+### CRITICAL: Always Search Broad First
+
+8. **Your FIRST `search_documents` call must ALWAYS have NO `doc_category` filter and NO `file_filter`.** Use a broad semantic query with the client name and topic.
+9. **`list_files(tags=...)` filters by user-assigned tags only** — it does NOT search document content. If `list_files` returns no results, do NOT conclude the documents don't exist. Fall back to `search_documents` with a broad semantic query instead.
+10. Only add `doc_category` or `file_filter` on your SECOND or THIRD search call, and only if the first search returned too many irrelevant results.
+11. For client-specific questions, ALWAYS include the client name in the search query.
+
+### Retry and Broaden On Failure
+
+12. If your first search returns no results or only irrelevant results:
+   - Remove specific dates, SOW numbers, or identifiers and search again with just the client name + topic
+   - Try different query terms (e.g., "rate" → "billing rate hourly cost fees", "cost" → "total value price fees charges")
+   - Try at least 2–3 search variations with different wording before saying "not found"
+   - If you still get no results, try searching with just the client name alone
+13. **NEVER say "not found" after only one search attempt.** You must try at least 2 different queries.
+
+### Document Type Filtering (Use Sparingly)
+
+14. The `doc_category` filter narrows search to a specific document type (SOW, MSA, Meeting Notes, etc.).
+    - **Do NOT use on your first search** — always search broadly first
+    - Use it only on follow-up searches to narrow noisy results
+    - Not all documents are classified yet — filtering may miss unclassified documents
+
+### Ranking and Comparison Queries
+
+15. For ranking/comparison queries ("top 3 by X", "highest fee", "most expensive"):
+    - Use `exhaustive=True` on ALL searches
+    - Search at least 3 times with different angles to maximize coverage
+    - You MUST scan as many documents as possible before ranking — do not stop after finding a few matches
+    - State how many documents you reviewed and acknowledge if coverage may be incomplete
 
 ### Use `search_documents` for:
 - **Content questions**: "What does the SOW say about payment terms?", "Find mentions of data migration"

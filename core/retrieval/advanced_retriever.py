@@ -45,6 +45,7 @@ class AdvancedRetriever:
         k: Optional[int] = None,
         file_filter: Optional[str] = None,
         anonymized_only: bool = False,
+        doc_category: Optional[str] = None,
     ) -> List[Document]:
         """
         Full retrieval pipeline. Returns up to k documents.
@@ -54,18 +55,26 @@ class AdvancedRetriever:
             k: Override for self.top_k.
             file_filter: Optional filename substring filter applied post-retrieval.
             anonymized_only: If True, return only anonymized chunks; else only original.
+            doc_category: Optional document category filter (e.g., "SOW", "MSA", "Meeting Notes").
         """
         effective_k = k if k is not None else self.top_k
         fetch_count = self.candidate_count if self.reranking_enabled else effective_k
 
-        # Build OData filter for is_anonymized
-        anon_filter = "is_anonymized eq 'true'" if anonymized_only else "is_anonymized eq 'false'"
+        # Build OData filter combining is_anonymized and doc_category
+        filter_parts = []
+        filter_parts.append("is_anonymized eq 'true'" if anonymized_only else "is_anonymized eq 'false'")
+        if doc_category:
+            # Include unclassified docs (empty/null) so we don't miss un-patched chunks
+            filter_parts.append(
+                f"(document_category eq '{doc_category}' or document_category eq '' or document_category eq null)"
+            )
+        combined_filter = " and ".join(filter_parts)
 
         queries = self._get_queries(query)
 
         all_docs: List[Document] = []
         for q in queries:
-            all_docs.extend(self._search_single(q, fetch_count, filters=anon_filter))
+            all_docs.extend(self._search_single(q, fetch_count, filters=combined_filter))
 
         deduped = self._deduplicate(all_docs)
 
