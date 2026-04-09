@@ -98,7 +98,7 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
 
   const handleSelectTemplate = async (templateId: string) => {
     setSelectedTemplate(templateId);
-    const tmpl = templates.find((t) => t.dir.endsWith(templateId) || t.name === templateId);
+    const tmpl = templates.find((t) => t.template_id === templateId);
 
     addMessage({
       role: "user",
@@ -139,7 +139,7 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
         content,
         "",
         {
-          onStep: (step, message) => {
+          onStep: (_step, message) => {
             steps.push(`✓ ${message}`);
             const progress = steps.join("\n");
             updateLastAssistant(progress, "generation_progress");
@@ -317,7 +317,7 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
   const selectedTemplateName =
     templateDetail?.template_name ??
     templates.find(
-      (t) => t.dir.endsWith(selectedTemplateId ?? ""),
+      (t) => t.template_id === selectedTemplateId,
     )?.name;
 
   return (

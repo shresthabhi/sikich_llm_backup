@@ -252,7 +252,7 @@ class EnhancedAzureRAGOrchestrator:
                 container_name=self.settings.presentations_container,
             )
             self.presentation_service = PresentationService(
-                llm_provider=self.llm,
+                llm_provider=self.llm_provider,
                 repository=pres_repo,
             )
             self.logger.info("PresentationService initialized")

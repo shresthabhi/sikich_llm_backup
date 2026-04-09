@@ -52,57 +52,59 @@ class PresentationService(BaseService):
         if progress_callback:
             progress_callback("Detecting template structure...", 0.05)
 
-        # Build catalog using LLM
-        catalog = build_catalog(
-            self._llm, pptx_path,
-            template_name=template_name,
-            progress_callback=progress_callback,
-        )
-
-        if progress_callback:
-            progress_callback("Saving to cloud storage...", 0.9)
-
-        template_id = template_name.replace(" ", "_").replace("/", "_")[:60]
-
-        # Read source PPTX bytes
-        with open(pptx_path, "rb") as f:
-            source_bytes = f.read()
-
-        # Read thumbnail bytes
-        thumbnails = {}
-        for st in catalog.slide_types:
-            if st.thumbnail_path and os.path.exists(st.thumbnail_path):
-                with open(st.thumbnail_path, "rb") as f:
-                    thumbnails[st.slide_index] = f.read()
-
-        # Build catalog data dict
+        # Build catalog in a temp dir (thumbnails live there until uploaded)
         from dataclasses import asdict
-        catalog_data = {
-            "template_name": catalog.template_name,
-            "source_pptx": pptx_path,  # Original path (for reference)
-            "total_slides": catalog.total_slides,
-            "analyzed_at": catalog.analyzed_at,
-            "slide_types": [
-                {
-                    "slide_id": st.slide_id,
-                    "slide_index": st.slide_index,
-                    "slide_type": st.slide_type,
-                    "display_name": st.display_name,
-                    "purpose": st.purpose,
-                    "visual_description": st.visual_description,
-                    "use_cases": st.use_cases,
-                    "best_for": st.best_for,
-                    "not_suitable_for": st.not_suitable_for,
-                    "content_slots": [asdict(s) for s in st.content_slots],
-                    "fixed_elements": st.fixed_elements,
-                    "layout_notes": st.layout_notes,
-                }
-                for st in catalog.slide_types
-            ],
-        }
 
-        # Save to repository
-        self._repo.save_template(template_id, catalog_data, source_bytes, thumbnails)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            catalog = build_catalog(
+                self._llm, pptx_path, tmp_dir,
+                template_name=template_name,
+                progress_callback=progress_callback,
+            )
+
+            if progress_callback:
+                progress_callback("Saving to cloud storage...", 0.9)
+
+            template_id = template_name.replace(" ", "_").replace("/", "_")[:60]
+
+            # Read source PPTX bytes
+            with open(pptx_path, "rb") as f:
+                source_bytes = f.read()
+
+            # Read thumbnail bytes (must happen before tmp_dir is cleaned up)
+            thumbnails = {}
+            for st in catalog.slide_types:
+                if st.thumbnail_path and os.path.exists(st.thumbnail_path):
+                    with open(st.thumbnail_path, "rb") as f:
+                        thumbnails[st.slide_index] = f.read()
+
+            # Build catalog data dict
+            catalog_data = {
+                "template_name": catalog.template_name,
+                "source_pptx": pptx_path,
+                "total_slides": catalog.total_slides,
+                "analyzed_at": catalog.analyzed_at,
+                "slide_types": [
+                    {
+                        "slide_id": st.slide_id,
+                        "slide_index": st.slide_index,
+                        "slide_type": st.slide_type,
+                        "display_name": st.display_name,
+                        "purpose": st.purpose,
+                        "visual_description": st.visual_description,
+                        "use_cases": st.use_cases,
+                        "best_for": st.best_for,
+                        "not_suitable_for": st.not_suitable_for,
+                        "content_slots": [asdict(s) for s in st.content_slots],
+                        "fixed_elements": st.fixed_elements,
+                        "layout_notes": st.layout_notes,
+                    }
+                    for st in catalog.slide_types
+                ],
+            }
+
+            # Save to repository
+            self._repo.save_template(template_id, catalog_data, source_bytes, thumbnails)
 
         if progress_callback:
             progress_callback("Template registered!", 1.0)

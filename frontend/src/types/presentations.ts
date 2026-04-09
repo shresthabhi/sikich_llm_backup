@@ -1,8 +1,8 @@
 export interface TemplateMeta {
   name: string;
-  dir: string;
+  template_id: string;
   slides: number;
-  first_thumbnail: string;
+  analyzed_at: string;
 }
 
 export interface SlideTypeInfo {

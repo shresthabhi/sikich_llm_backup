@@ -38,7 +38,7 @@ interface PresentationState {
 
   /* Actions – chat */
   addMessage: (msg: Omit<PresentationMessage, "id" | "timestamp">) => void;
-  updateLastAssistant: (content: string, type?: string) => void;
+  updateLastAssistant: (content: string, type?: PresentationMessage["type"]) => void;
   setIsGenerating: (v: boolean) => void;
   clearChat: () => void;
   resetAll: () => void;
@@ -78,7 +78,7 @@ export const usePresentationStore = create<PresentationState>((set) => ({
     })),
 
   updateLastAssistant: (content, type?) =>
-    set((s) => {
+    set((s: PresentationState) => {
       const msgs = [...s.messages];
       for (let i = msgs.length - 1; i >= 0; i--) {
         if (msgs[i].role === "assistant") {

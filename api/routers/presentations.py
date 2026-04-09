@@ -3,7 +3,9 @@
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
+from queue import Queue
 
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException
 from fastapi.responses import RedirectResponse, StreamingResponse
@@ -49,17 +51,32 @@ async def register_template(
         tmp.write(content)
         tmp_path = tmp.name
 
-    def event_generator():
+    q: Queue = Queue()
+
+    def _run():
         try:
-            result_data = service.register_template(tmp_path, name)
-            yield f"data: {json.dumps({'type': 'done', 'data': result_data})}\n\n"
+            def progress_cb(message, progress):
+                q.put({"type": "progress", "message": message, "progress": progress})
+
+            result_data = service.register_template(tmp_path, name, progress_callback=progress_cb)
+            q.put({"type": "done", "data": result_data})
         except Exception as e:
-            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+            q.put({"type": "error", "message": str(e)})
         finally:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+            q.put(None)  # sentinel
+
+    threading.Thread(target=_run, daemon=True).start()
+
+    def event_generator():
+        while True:
+            item = q.get()
+            if item is None:
+                break
+            yield f"data: {json.dumps(item)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

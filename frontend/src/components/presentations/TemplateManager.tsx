@@ -121,12 +121,6 @@ export default function TemplateManager({ open, onClose }: Props) {
     }
   };
 
-  // Get template directory name from dir path
-  const getTemplateId = (dir: string) => {
-    const parts = dir.split("/");
-    return parts[parts.length - 1];
-  };
-
   return (
     <>
       {/* Backdrop */}
@@ -166,12 +160,12 @@ export default function TemplateManager({ open, onClose }: Props) {
             )}
 
             {templates.map((tmpl) => {
-              const templateId = getTemplateId(tmpl.dir);
+              const templateId = tmpl.template_id;
               const isExpanded = expandedId === templateId;
 
               return (
                 <div
-                  key={tmpl.dir}
+                  key={tmpl.template_id}
                   className="rounded-lg border border-gray-200 bg-white overflow-hidden"
                 >
                   {/* Template card header */}

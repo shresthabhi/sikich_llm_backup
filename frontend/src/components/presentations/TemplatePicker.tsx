@@ -23,11 +23,11 @@ export default function TemplatePicker({
   return (
     <div className="flex gap-3 overflow-x-auto pb-2 pt-1 scrollbar-thin">
       {templates.map((t) => {
-        const isSelected = selectedId === t.dir;
+        const isSelected = selectedId === t.template_id;
         return (
           <button
-            key={t.dir}
-            onClick={() => onSelect(t.dir)}
+            key={t.template_id}
+            onClick={() => onSelect(t.template_id)}
             className={`group flex-shrink-0 rounded-lg border-2 bg-white p-2 text-left transition-all hover:shadow-md ${
               isSelected
                 ? "border-blue-500 ring-2 ring-blue-200"
@@ -37,7 +37,7 @@ export default function TemplatePicker({
           >
             <div className="relative mb-2 aspect-[16/9] w-full overflow-hidden rounded bg-gray-100">
               <img
-                src={slideThumbnailUrl(t.dir, 0)}
+                src={slideThumbnailUrl(t.template_id, 0)}
                 alt={t.name}
                 className="h-full w-full object-cover"
                 loading="lazy"
