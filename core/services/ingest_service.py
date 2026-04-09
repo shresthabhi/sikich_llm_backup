@@ -759,6 +759,7 @@ class IngestService(BaseService):
                     "file_hash": file_hash,
                     "original_filename": filename,
                     "upload_timestamp": metadata_obj.upload_timestamp,
+                    "is_anonymized": "false",
                 })
                 new_chunk_ids.append(doc_id)
 
@@ -767,9 +768,12 @@ class IngestService(BaseService):
             chunk_overlap = getattr(self.text_splitter, "chunk_overlap", 150)
             chunker = SmartChunker(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
             chunks = chunker.split_documents(documents)
+            for chunk in chunks:
+                chunk.metadata["is_anonymized"] = "false"
 
-            # 6. Re-index
-            self.vector_store.add_documents(chunks)
+            # 6. Re-index and patch top-level is_anonymized field
+            indexed_ids = self.vector_store.add_documents(chunks)
+            self._patch_anonymization_field(indexed_ids, "false")
 
             # 7. Update metadata in place
             metadata_obj.chunk_ids = new_chunk_ids
