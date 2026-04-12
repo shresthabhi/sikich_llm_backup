@@ -23,6 +23,7 @@ export default function TemplateManager({ open, onClose }: Props) {
   );
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Refresh templates when panel opens
@@ -59,6 +60,7 @@ export default function TemplateManager({ open, onClose }: Props) {
   };
 
   const handleDelete = async (templateId: string) => {
+    setDeletingId(templateId);
     try {
       await deleteTemplate(templateId);
       const updated = await listTemplates();
@@ -67,7 +69,9 @@ export default function TemplateManager({ open, onClose }: Props) {
         setExpandedId(null);
         setExpandedDetail(null);
       }
-    } catch {}
+    } catch {} finally {
+      setDeletingId(null);
+    }
   };
 
   const handleUpload = async (file: File) => {
@@ -242,9 +246,15 @@ export default function TemplateManager({ open, onClose }: Props) {
                         </button>
                         <button
                           onClick={() => handleDelete(templateId)}
-                          className="rounded-md border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 transition-colors"
+                          disabled={deletingId === templateId}
+                          className="rounded-md border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50"
                         >
-                          Delete
+                          {deletingId === templateId ? (
+                            <span className="inline-flex items-center gap-1">
+                              <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-red-400 border-t-transparent" />
+                              Deleting...
+                            </span>
+                          ) : "Delete"}
                         </button>
                       </div>
                     </div>

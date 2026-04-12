@@ -1,8 +1,10 @@
+import { useEffect, useCallback } from "react";
 import { usePresentationStore } from "@/stores/presentationStore";
 import { deckSlidePreviewUrl, deckDownloadUrl } from "@/api/presentations";
 
 export default function PresentationCanvas() {
-  const { deck, deckId, activeSlideIndex, setActiveSlideIndex, closeCanvas } =
+  const { deck, deckId, activeSlideIndex, setActiveSlideIndex, closeCanvas,
+          affectedSlides, previewVersion } =
     usePresentationStore();
 
   if (!deck || !deckId) return null;
@@ -10,13 +12,23 @@ export default function PresentationCanvas() {
   const totalSlides = deck.slides.length;
   const currentSlide = deck.slides[activeSlideIndex];
 
-  const goPrev = () => {
+  const goPrev = useCallback(() => {
     if (activeSlideIndex > 0) setActiveSlideIndex(activeSlideIndex - 1);
-  };
-  const goNext = () => {
+  }, [activeSlideIndex, setActiveSlideIndex]);
+  const goNext = useCallback(() => {
     if (activeSlideIndex < totalSlides - 1)
       setActiveSlideIndex(activeSlideIndex + 1);
-  };
+  }, [activeSlideIndex, totalSlides, setActiveSlideIndex]);
+
+  // Arrow key navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") goPrev();
+      if (e.key === "ArrowRight") goNext();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [goPrev, goNext]);
 
   return (
     <div className="flex h-full flex-col bg-gray-900">
@@ -82,14 +94,16 @@ export default function PresentationCanvas() {
             className={`group relative flex-shrink-0 rounded border-2 transition-all ${
               i === activeSlideIndex
                 ? "border-blue-500 ring-1 ring-blue-400"
-                : "border-gray-600 hover:border-gray-400"
+                : affectedSlides.includes(i)
+                  ? "border-green-400 ring-1 ring-green-400/50"
+                  : "border-gray-600 hover:border-gray-400"
             }`}
             style={{ width: 96 }}
             title={slide.display_name}
           >
             <div className="aspect-[16/9] w-full overflow-hidden rounded-sm bg-gray-800">
               <img
-                src={deckSlidePreviewUrl(deckId, i)}
+                src={`${deckSlidePreviewUrl(deckId, i)}?v=${previewVersion}`}
                 alt={`Slide ${i + 1}`}
                 className="h-full w-full object-cover"
                 loading="lazy"
@@ -101,6 +115,11 @@ export default function PresentationCanvas() {
             <span className="absolute bottom-0 left-0 rounded-tr bg-black/60 px-1 py-0.5 text-[9px] text-gray-300">
               {i + 1}
             </span>
+            {affectedSlides.includes(i) && (
+              <span className="absolute top-0 right-0 rounded-bl bg-green-500 px-1 py-0.5 text-[8px] font-bold text-white">
+                Updated
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -110,10 +129,10 @@ export default function PresentationCanvas() {
         <div className="relative w-full max-w-2xl">
           <div className="aspect-[16/9] w-full overflow-hidden rounded-lg bg-gray-800 shadow-2xl">
             <img
-              src={deckSlidePreviewUrl(deckId, activeSlideIndex)}
+              src={`${deckSlidePreviewUrl(deckId, activeSlideIndex)}?v=${previewVersion}`}
               alt={`Slide ${activeSlideIndex + 1}`}
               className="h-full w-full object-contain"
-              key={`${deckId}-${activeSlideIndex}`}
+              key={`${deckId}-${activeSlideIndex}-${previewVersion}`}
             />
           </div>
           {currentSlide && (

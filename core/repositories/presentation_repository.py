@@ -204,6 +204,21 @@ class PresentationRepository:
                 "image/png",
             )
 
+    def save_deck_state(self, deck_id: str, state: dict):
+        """Save the mutable deck state (lineup + slide_contents)."""
+        self._upload_blob(
+            f"decks/{deck_id}/deck_state.json",
+            json.dumps(state).encode(),
+            "application/json",
+        )
+
+    def get_deck_state(self, deck_id: str) -> Optional[dict]:
+        """Load deck state for modifications."""
+        data = self._download_blob(f"decks/{deck_id}/deck_state.json")
+        if data is None:
+            return None
+        return json.loads(data)
+
     def get_deck_metadata(self, deck_id: str) -> Optional[dict]:
         """Get deck metadata."""
         data = self._download_blob(f"decks/{deck_id}/metadata.json")

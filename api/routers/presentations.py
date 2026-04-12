@@ -133,6 +133,78 @@ async def generate_presentation(req: GenerateRequest):
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+# ── Modification ───────────────────────────────────────────────────
+
+class ModifyRequest(BaseModel):
+    deck_id: str
+    message: str
+    active_slide_index: int | None = None
+    chat_history: list[dict] | None = None
+
+
+@router.post("/modify")
+async def modify_presentation(req: ModifyRequest):
+    """Modify an existing presentation with SSE progress."""
+    service = _get_service()
+
+    def event_generator():
+        try:
+            for step in service.modify_presentation_steps(
+                req.deck_id, req.message, req.active_slide_index, req.chat_history
+            ):
+                step_name = step.get("step", "")
+                message = step.get("message", "")
+                progress = step.get("progress", 0)
+
+                if step_name == "done":
+                    result = step["result"]
+                    event_data = {'event': 'done', 'deck_id': result['deck_id'], 'description': step.get('description', ''), 'affected_slides': step.get('affected_slides', [])}
+                    if step.get("is_preview"):
+                        event_data["is_preview"] = True
+                        event_data["steps"] = step.get("steps", [])
+                    yield f"data: {json.dumps(event_data)}\n\n"
+                elif step_name == "error":
+                    yield f"data: {json.dumps({'event': 'error', 'message': message})}\n\n"
+                else:
+                    yield f"data: {json.dumps({'event': 'step', 'step': step_name, 'message': message, 'progress': progress})}\n\n"
+
+        except Exception as e:
+            yield f"data: {json.dumps({'event': 'error', 'message': f'Modification failed: {e}'})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+class ApplyRequest(BaseModel):
+    deck_id: str
+    step_indices: list[int] | None = None
+
+
+@router.post("/modify/apply")
+async def apply_modifications(req: ApplyRequest):
+    """Apply previously previewed modifications."""
+    service = _get_service()
+
+    def event_generator():
+        try:
+            for step in service.apply_pending_modifications_steps(req.deck_id, req.step_indices):
+                step_name = step.get("step", "")
+                message = step.get("message", "")
+                progress = step.get("progress", 0)
+
+                if step_name == "done":
+                    result = step["result"]
+                    yield f"data: {json.dumps({'event': 'done', 'deck_id': result['deck_id'], 'description': step.get('description', ''), 'affected_slides': step.get('affected_slides', [])})}\n\n"
+                elif step_name == "error":
+                    yield f"data: {json.dumps({'event': 'error', 'message': message})}\n\n"
+                else:
+                    yield f"data: {json.dumps({'event': 'step', 'step': step_name, 'message': message, 'progress': progress})}\n\n"
+
+        except Exception as e:
+            yield f"data: {json.dumps({'event': 'error', 'message': f'Apply failed: {e}'})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
 # ── Deck ────────────────────────────────────────────────────────────
 
 @router.get("/deck/{deck_id}")

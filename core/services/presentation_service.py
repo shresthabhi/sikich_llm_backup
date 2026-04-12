@@ -162,6 +162,11 @@ class PresentationService(BaseService):
                 fixed.append(mod)
             content_list.append({"modifications": fixed})
 
+        # Check for content overflow and split slides if needed
+        lineup, slide_contents, content_list, selected_indices = self._check_and_split_overflow(
+            lineup, content_list, selected_indices
+        )
+
         yield {"step": "building", "message": f"Building {len(selected_indices)} slides...", "progress": 0.6}
 
         # Download source PPTX to local cache
@@ -224,6 +229,17 @@ class PresentationService(BaseService):
 
         self._repo.save_deck(deck_id, pptx_bytes, metadata, preview_images)
 
+        # Persist deck state for future modifications
+        deck_state = {
+            "template_id": template_id,
+            "lineup": lineup,
+            "slide_contents": slide_contents,
+            "original_content": content,
+            "working_content": content,
+            "version": 1,
+        }
+        self._repo.save_deck_state(deck_id, deck_state)
+
         # Cleanup temp files
         import shutil
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -244,7 +260,439 @@ class PresentationService(BaseService):
     def get_deck_slide_preview_url(self, deck_id: str, slide_index: int) -> str | None:
         return self._repo.get_deck_slide_preview_url(deck_id, slide_index)
 
+    # ── Deck Modification ──────────────────────────────────────────
+
+    def modify_presentation_steps(self, deck_id: str, user_message: str,
+                                   active_slide_index: int | None = None,
+                                   chat_history: list[dict] | None = None):
+        """Modify an existing presentation, yielding progress dicts."""
+        from ..presentation.slide_agent import interpret_modification
+
+        yield {"step": "loading", "message": "Loading current deck...", "progress": 0.05}
+
+        deck_state = self._repo.get_deck_state(deck_id)
+        if not deck_state:
+            yield {"step": "error", "message": "Deck state not found. Try regenerating the deck."}
+            return
+
+        template_id = deck_state["template_id"]
+
+        # Handle "regenerate" — re-run full generation with working content
+        lower_msg = user_message.lower()
+        if any(kw in lower_msg for kw in ["regenerate", "start over", "redo all", "recreate", "regenerate from original"]):
+            working = deck_state.get("working_content", deck_state.get("original_content", ""))
+            if working:
+                yield {"step": "regenerating", "message": "Regenerating from content...", "progress": 0.1}
+                yield from self.generate_presentation_steps(template_id, working)
+                return
+            else:
+                yield {"step": "error", "message": "No original content stored. Please paste your content again."}
+                return
+        catalog_data = self._repo.get_template_catalog(template_id)
+        if not catalog_data:
+            yield {"step": "error", "message": f"Template '{template_id}' not found"}
+            return
+
+        catalog = self._reconstruct_catalog(catalog_data, template_id)
+
+        yield {"step": "interpreting", "message": "Understanding your request...", "progress": 0.1}
+
+        result = interpret_modification(
+            self._llm, catalog, deck_state, user_message, active_slide_index, chat_history
+        )
+
+        if "error" in result:
+            yield {"step": "error", "message": result["error"]}
+            return
+
+        llm_lineup = result.get("lineup", [])
+        llm_contents = result.get("slide_contents", {})
+        operation = result.get("operation", "unknown")
+        description = result.get("description", "Slides updated")
+        affected = result.get("affected_positions", [])
+
+        # Question/feedback — respond without rebuilding the deck
+        if operation == "question":
+            yield {
+                "step": "done",
+                "message": description,
+                "progress": 1.0,
+                "result": {"deck_id": deck_id, "total_slides": len(deck_state.get("lineup", []))},
+                "description": description,
+                "affected_slides": [],
+            }
+            return
+
+        # Preview — store pending modifications, don't build yet
+        if operation == "preview":
+            deck_state["pending_modifications"] = {
+                "lineup": llm_lineup,
+                "slide_contents": llm_contents,
+                "steps": result.get("steps", []),
+                "affected_positions": affected,
+            }
+            self._repo.save_deck_state(deck_id, deck_state)
+
+            yield {
+                "step": "done",
+                "message": description,
+                "progress": 1.0,
+                "result": {"deck_id": deck_id, "total_slides": len(deck_state.get("lineup", []))},
+                "description": description,
+                "affected_slides": [],
+                "is_preview": True,
+                "steps": result.get("steps", []),
+            }
+            return
+
+        # Apply confirmed — use stored pending modifications
+        if operation == "apply_confirmed":
+            pending = deck_state.get("pending_modifications")
+            if not pending:
+                yield {"step": "error", "message": "No pending changes to apply. Please describe what you'd like to change."}
+                return
+            llm_lineup = pending["lineup"]
+            llm_contents = pending["slide_contents"]
+            affected = pending["affected_positions"]
+            # Clear pending before building
+            deck_state.pop("pending_modifications", None)
+
+        original_lineup = deck_state.get("lineup", [])
+        original_contents = deck_state.get("slide_contents", {})
+
+        # Merge LLM output with original state
+        new_lineup, new_contents = self._merge_modifications(
+            llm_lineup, llm_contents, original_lineup, original_contents, affected, operation
+        )
+
+        if not new_lineup:
+            yield {"step": "error", "message": "No slides in updated deck"}
+            return
+
+        # Build the PPTX
+        yield from self._execute_build_pipeline(
+            deck_id, template_id, catalog, new_lineup, new_contents, deck_state, affected, description, result
+        )
+
+    def apply_pending_modifications_steps(self, deck_id: str, step_indices: list[int] | None = None):
+        """Apply stored pending modifications without an LLM call."""
+        yield {"step": "loading", "message": "Loading pending changes...", "progress": 0.05}
+
+        deck_state = self._repo.get_deck_state(deck_id)
+        if not deck_state:
+            yield {"step": "error", "message": "Deck state not found."}
+            return
+
+        pending = deck_state.get("pending_modifications")
+        if not pending:
+            yield {"step": "error", "message": "No pending changes found."}
+            return
+
+        template_id = deck_state["template_id"]
+        catalog_data = self._repo.get_template_catalog(template_id)
+        if not catalog_data:
+            yield {"step": "error", "message": f"Template '{template_id}' not found"}
+            return
+
+        catalog = self._reconstruct_catalog(catalog_data, template_id)
+        original_lineup = deck_state.get("lineup", [])
+        original_contents = deck_state.get("slide_contents", {})
+
+        llm_lineup = pending["lineup"]
+        llm_contents = pending["slide_contents"]
+        affected = pending["affected_positions"]
+
+        # If step_indices specified, filter affected to only those steps
+        if step_indices is not None:
+            steps = pending.get("steps", [])
+            filtered_affected = []
+            for idx in step_indices:
+                if idx < len(steps):
+                    filtered_affected.extend(steps[idx].get("affected_positions", []))
+            affected = list(set(filtered_affected))
+
+        # Determine operation type from steps
+        has_structural = any(
+            s.get("operation_type") in ("slide_delete", "slide_add", "slide_reorder")
+            for s in pending.get("steps", [])
+            if step_indices is None or s.get("step_index") in step_indices
+        )
+        operation = "slide_add" if has_structural else "content_edit"
+
+        new_lineup, new_contents = self._merge_modifications(
+            llm_lineup, llm_contents, original_lineup, original_contents, affected, operation
+        )
+
+        # Clear pending
+        deck_state.pop("pending_modifications", None)
+
+        yield from self._execute_build_pipeline(
+            deck_id, template_id, catalog, new_lineup, new_contents, deck_state, affected, "Changes applied"
+        )
+
+    def _merge_modifications(self, llm_lineup, llm_contents, original_lineup, original_contents, affected, operation):
+        """Merge LLM output with original state — only use LLM data for affected positions."""
+        if operation in ("content_edit", "bulk_edit", "apply_confirmed") and llm_lineup:
+            new_lineup = list(original_lineup)
+            new_contents = dict(original_contents)
+            for pos in affected:
+                pos_key = str(pos)
+                if pos_key in llm_contents:
+                    new_contents[pos_key] = llm_contents[pos_key]
+                for entry in llm_lineup:
+                    if entry.get("pos_key") == pos_key and pos < len(new_lineup):
+                        new_lineup[pos] = entry
+                        break
+        elif operation in ("slide_delete", "slide_add", "slide_reorder", "slide_duplicate", "slide_replace"):
+            new_lineup = llm_lineup if llm_lineup else original_lineup
+            new_contents = {}
+            for i, entry in enumerate(new_lineup):
+                pos_key = entry.get("pos_key", str(i))
+                if i in affected or pos_key in [str(a) for a in affected]:
+                    new_contents[pos_key] = llm_contents.get(pos_key, {"modifications": []})
+                else:
+                    matched = False
+                    for orig_entry in original_lineup:
+                        orig_pos = orig_entry.get("pos_key", "")
+                        if (orig_entry.get("slide_id") == entry.get("slide_id") and
+                                orig_pos in original_contents):
+                            new_contents[pos_key] = original_contents[orig_pos]
+                            matched = True
+                            break
+                    if not matched:
+                        new_contents[pos_key] = llm_contents.get(pos_key, {"modifications": []})
+        else:
+            new_lineup = llm_lineup if llm_lineup else original_lineup
+            new_contents = llm_contents if llm_contents else original_contents
+
+        return new_lineup, new_contents
+
+    def _execute_build_pipeline(self, deck_id, template_id, catalog,
+                                 new_lineup, new_contents, deck_state,
+                                 affected, description, result=None):
+        """Shared pipeline: map shapes → assemble → validate → render → upload → save state."""
+        yield {"step": "mapping", "message": "Mapping content to slides...", "progress": 0.4}
+
+        selected_indices = []
+        content_list = []
+        for i, entry in enumerate(new_lineup):
+            st = catalog.get_slide_type(entry["slide_id"])
+            if not st:
+                continue
+            selected_indices.append(st.slide_index)
+            raw = new_contents.get(entry.get("pos_key", str(i)), {"modifications": []})
+            slot_to_shape = {s.slot_name: s.shape_name for s in st.content_slots}
+            fixed = []
+            for mod in raw.get("modifications", []):
+                mod = dict(mod)
+                if mod.get("shape_name", "") in slot_to_shape:
+                    mod["shape_name"] = slot_to_shape[mod["shape_name"]]
+                fixed.append(mod)
+            content_list.append({"modifications": fixed})
+
+        yield {"step": "building", "message": f"Rebuilding {len(selected_indices)} slides...", "progress": 0.5}
+
+        source_path = self._repo.get_source_pptx_path(template_id, self._cache_dir)
+        if not source_path:
+            yield {"step": "error", "message": "Source template PPTX not found"}
+            return
+
+        temp_dir = os.path.join(tempfile.gettempdir(), "ppt_gen", deck_id + "_mod")
+        os.makedirs(temp_dir, exist_ok=True)
+        output_path = os.path.join(temp_dir, "presentation.pptx")
+
+        engine = PptxEngine()
+        engine.assemble_deck(source_path, selected_indices, content_list, output_path)
+
+        yield {"step": "validating", "message": "Checking layout...", "progress": 0.65}
+        PptxValidator().fix(output_path)
+
+        yield {"step": "rendering", "message": "Rendering previews...", "progress": 0.75}
+        preview_dir = os.path.join(temp_dir, "previews")
+        try:
+            preview_paths = pptx_to_slide_images(output_path, preview_dir, dpi=150)
+        except Exception as e:
+            self.logger.warning(f"Preview rendering failed: {e}")
+            preview_paths = []
+
+        yield {"step": "uploading", "message": "Saving changes...", "progress": 0.9}
+
+        with open(output_path, "rb") as f:
+            pptx_bytes = f.read()
+        preview_images = {}
+        for i, pp in enumerate(preview_paths):
+            with open(pp, "rb") as f:
+                preview_images[i] = f.read()
+
+        slides_info = []
+        for i, entry in enumerate(new_lineup):
+            st = catalog.get_slide_type(entry["slide_id"])
+            slides_info.append({
+                "index": i,
+                "slide_type": st.slide_type if st else "unknown",
+                "display_name": st.display_name if st else "",
+                "content_preview": entry.get("content_preview", ""),
+            })
+
+        metadata = {
+            "deck_id": deck_id, "template_id": template_id,
+            "template_name": catalog.template_name,
+            "total_slides": len(slides_info), "slides": slides_info,
+        }
+        self._repo.save_deck(deck_id, pptx_bytes, metadata, preview_images)
+
+        content_update = result.get("content_update") if result else None
+        new_state = {
+            "template_id": template_id,
+            "lineup": new_lineup, "slide_contents": new_contents,
+            "original_content": deck_state.get("original_content", ""),
+            "working_content": content_update if content_update else deck_state.get("working_content", ""),
+            "version": deck_state.get("version", 0) + 1,
+        }
+        self._repo.save_deck_state(deck_id, new_state)
+
+        import shutil
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+        yield {
+            "step": "done", "message": description, "progress": 1.0,
+            "result": metadata, "description": description, "affected_slides": affected,
+        }
+
     # ── Helpers ─────────────────────────────────────────────────────
+
+    def _check_and_split_overflow(self, lineup, content_list, selected_indices):
+        """Split slides with too much content into continuation slides."""
+        MAX_BULLET_ITEMS = 12
+        MAX_TEXT_LEN = 600
+
+        new_lineup = []
+        new_contents = {}
+        new_content_list = []
+        new_selected = []
+
+        for i, (entry, content, idx) in enumerate(zip(lineup, content_list, selected_indices)):
+            mods = content.get("modifications", [])
+
+            # Find overflowing modifications
+            overflow_mod = None
+            for mod in mods:
+                action = mod.get("action", "")
+                if action == "set_bullet_list" and len(mod.get("items", [])) > MAX_BULLET_ITEMS:
+                    overflow_mod = mod
+                    break
+                elif action == "replace_text" and len(mod.get("new_text", "")) > MAX_TEXT_LEN:
+                    overflow_mod = mod
+                    break
+
+            if overflow_mod is None:
+                # Fits — keep as-is
+                pos = str(len(new_lineup))
+                new_lineup.append({**entry, "pos_key": pos})
+                new_contents[pos] = {"modifications": mods}
+                new_content_list.append(content)
+                new_selected.append(idx)
+            else:
+                # Split into two slides
+                action = overflow_mod["action"]
+                if action == "set_bullet_list":
+                    items = overflow_mod["items"]
+                    mid = len(items) // 2
+                    first_half = items[:mid]
+                    second_half = items[mid:]
+
+                    # First slide — first half of bullets
+                    first_mods = []
+                    for m in mods:
+                        if m is overflow_mod:
+                            first_mods.append({**m, "items": first_half})
+                        else:
+                            first_mods.append(m)
+
+                    pos1 = str(len(new_lineup))
+                    new_lineup.append({**entry, "pos_key": pos1})
+                    new_contents[pos1] = {"modifications": first_mods}
+                    new_content_list.append({"modifications": first_mods})
+                    new_selected.append(idx)
+
+                    # Continuation slide — same layout, second half
+                    title_mod = next(
+                        (m for m in mods if m.get("action") == "replace_text"),
+                        None,
+                    )
+                    cont_mods = []
+                    if title_mod:
+                        cont_mods.append({**title_mod, "new_text": title_mod["new_text"] + " (cont.)"})
+                    cont_mods.append({**overflow_mod, "items": second_half})
+
+                    pos2 = str(len(new_lineup))
+                    cont_entry = {
+                        **entry,
+                        "pos_key": pos2,
+                        "content_preview": entry.get("content_preview", "") + " (cont.)",
+                    }
+                    new_lineup.append(cont_entry)
+                    new_contents[pos2] = {"modifications": cont_mods}
+                    new_content_list.append({"modifications": cont_mods})
+                    new_selected.append(idx)
+
+                elif action == "replace_text":
+                    # For long text, split at a sentence boundary near the midpoint
+                    text = overflow_mod["new_text"]
+                    mid = len(text) // 2
+                    # Find nearest sentence end near midpoint
+                    split_at = text.rfind(". ", 0, mid + 100)
+                    if split_at == -1 or split_at < mid - 200:
+                        split_at = text.rfind("\n", 0, mid + 100)
+                    if split_at == -1:
+                        split_at = mid
+                    else:
+                        split_at += 1  # include the period/newline
+
+                    first_text = text[:split_at].strip()
+                    second_text = text[split_at:].strip()
+
+                    first_mods = []
+                    for m in mods:
+                        if m is overflow_mod:
+                            first_mods.append({**m, "new_text": first_text})
+                        else:
+                            first_mods.append(m)
+
+                    pos1 = str(len(new_lineup))
+                    new_lineup.append({**entry, "pos_key": pos1})
+                    new_contents[pos1] = {"modifications": first_mods}
+                    new_content_list.append({"modifications": first_mods})
+                    new_selected.append(idx)
+
+                    title_mod = next(
+                        (m for m in mods if m.get("action") == "replace_text" and m is not overflow_mod),
+                        None,
+                    )
+                    cont_mods = []
+                    if title_mod:
+                        cont_mods.append({**title_mod, "new_text": title_mod["new_text"] + " (cont.)"})
+                    cont_mods.append({**overflow_mod, "new_text": second_text})
+
+                    pos2 = str(len(new_lineup))
+                    cont_entry = {
+                        **entry,
+                        "pos_key": pos2,
+                        "content_preview": entry.get("content_preview", "") + " (cont.)",
+                    }
+                    new_lineup.append(cont_entry)
+                    new_contents[pos2] = {"modifications": cont_mods}
+                    new_content_list.append({"modifications": cont_mods})
+                    new_selected.append(idx)
+                else:
+                    # Unknown overflow type — keep as-is
+                    pos = str(len(new_lineup))
+                    new_lineup.append({**entry, "pos_key": pos})
+                    new_contents[pos] = {"modifications": mods}
+                    new_content_list.append(content)
+                    new_selected.append(idx)
+
+        return new_lineup, new_contents, new_content_list, new_selected
 
     def _reconstruct_catalog(self, catalog_data: dict, template_id: str) -> SlideCatalog:
         """Reconstruct a SlideCatalog object from stored JSON."""

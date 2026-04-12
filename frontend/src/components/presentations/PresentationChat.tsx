@@ -4,10 +4,12 @@ import {
   listTemplates,
   getTemplate,
   generatePresentation,
+  modifyPresentation,
+  applyModifications,
   getDeck,
 } from "@/api/presentations";
 import TemplatePicker from "./TemplatePicker";
-import type { PresentationMessage } from "@/types/presentations";
+import type { PresentationMessage, PreviewStep } from "@/types/presentations";
 
 interface ChatProps {
   onOpenTemplateManager?: () => void;
@@ -27,6 +29,7 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
     templateDetail,
     deckId,
     deck,
+    activeSlideIndex,
     messages,
     isGenerating,
     setTemplates,
@@ -39,6 +42,12 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
     addMessage,
     updateLastAssistant,
     setIsGenerating,
+    setAffectedSlides,
+    clearAffectedSlides,
+    incrementPreviewVersion,
+    pendingPreview,
+    setPendingPreview,
+    clearPendingPreview,
     clearChat,
   } = usePresentationStore();
 
@@ -185,6 +194,143 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
     }
   };
 
+  // ── Modify existing deck ────────────────────────────────────────
+
+  const handleModify = async (message: string) => {
+    if (!deckId) return;
+
+    setIsGenerating(true);
+    addMessage({
+      role: "assistant",
+      content: "Understanding your request...",
+      type: "modification_progress",
+    });
+
+    try {
+      let description = "";
+      let affected: number[] = [];
+      let isPreview = false;
+      let previewSteps: PreviewStep[] | undefined;
+
+      const history = messages
+        .filter((m) => m.type === "text" || m.type === undefined)
+        .slice(-10)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      await modifyPresentation(
+        deckId,
+        message,
+        activeSlideIndex,
+        history,
+        {
+          onStep: (_step, msg) => {
+            updateLastAssistant(msg, "modification_progress");
+          },
+          onDone: (_id, desc, affectedSlides, preview, steps) => {
+            description = desc;
+            affected = affectedSlides;
+            isPreview = preview ?? false;
+            previewSteps = steps;
+          },
+          onError: (error) => {
+            updateLastAssistant(`Error: ${error}`);
+          },
+        },
+      );
+
+      // Preview response — show proposed changes, don't rebuild
+      if (isPreview && previewSteps?.length) {
+        setPendingPreview(previewSteps);
+        // Update the message to show the preview card
+        const store = usePresentationStore.getState();
+        const msgs = [...store.messages];
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          if (msgs[i].role === "assistant") {
+            msgs[i] = { ...msgs[i], content: description, type: "preview", steps: previewSteps };
+            break;
+          }
+        }
+        usePresentationStore.setState({ messages: msgs });
+      } else if (affected.length === 0 && description) {
+        // Question/feedback response
+        updateLastAssistant(description);
+      } else if (deckId) {
+        // Actual modification applied
+        const deckData = await getDeck(deckId);
+        setDeck(deckData);
+        incrementPreviewVersion();
+        if (affected.length > 0) {
+          setActiveSlideIndex(affected[0]);
+          setAffectedSlides(affected);
+          setTimeout(() => clearAffectedSlides(), 3000);
+        }
+        const affectedList = affected.map((i) => i + 1).join(", ");
+        updateLastAssistant(
+          `Done! ${description}${affected.length > 0 ? `\n\nUpdated slide${affected.length > 1 ? "s" : ""}: ${affectedList}` : ""}`,
+        );
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+      updateLastAssistant(
+        `Something went wrong: ${err?.message ?? "Unknown error"}. Please try again.`,
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  // ── Apply pending preview modifications ─────────────────────────
+
+  const handleApply = async (stepIndices: number[] | null) => {
+    if (!deckId) return;
+
+    setIsGenerating(true);
+    clearPendingPreview();
+    addMessage({
+      role: "assistant",
+      content: "Applying changes...",
+      type: "modification_progress",
+    });
+
+    try {
+      let description = "";
+      let affected: number[] = [];
+
+      await applyModifications(deckId, stepIndices, {
+        onStep: (_step, msg) => {
+          updateLastAssistant(msg, "modification_progress");
+        },
+        onDone: (_id, desc, affectedSlides) => {
+          description = desc;
+          affected = affectedSlides;
+        },
+        onError: (error) => {
+          updateLastAssistant(`Error: ${error}`);
+        },
+      });
+
+      if (deckId) {
+        const deckData = await getDeck(deckId);
+        setDeck(deckData);
+        incrementPreviewVersion();
+        if (affected.length > 0) {
+          setActiveSlideIndex(affected[0]);
+          setAffectedSlides(affected);
+          setTimeout(() => clearAffectedSlides(), 3000);
+        }
+        const affectedList = affected.map((i) => i + 1).join(", ");
+        updateLastAssistant(
+          `Done! ${description}${affected.length > 0 ? `\n\nUpdated slide${affected.length > 1 ? "s" : ""}: ${affectedList}` : ""}`,
+        );
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+      updateLastAssistant(`Something went wrong: ${err?.message ?? "Unknown error"}`);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
   // ── Handle send ────────────────────────────────────────────────
 
   const handleSend = (e: FormEvent) => {
@@ -196,6 +342,26 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
     setInput("");
 
     const lower = trimmed.toLowerCase();
+
+    // Check for pending preview confirmation
+    if (deckId && pendingPreview) {
+      if (["yes", "apply", "apply all", "do it", "go ahead", "looks good", "confirm", "ok", "sure"].some(k => lower.includes(k))) {
+        handleApply(null);
+        return;
+      }
+      const stepMatch = lower.match(/apply step (\d+)/);
+      if (stepMatch) {
+        handleApply([parseInt(stepMatch[1]) - 1]);
+        return;
+      }
+      if (["no", "cancel", "never mind", "skip", "don't", "nah"].some(k => lower.includes(k))) {
+        clearPendingPreview();
+        addMessage({ role: "assistant", content: "Changes cancelled. What would you like to do instead?", type: "text" });
+        return;
+      }
+      // Not a confirmation — clear stale preview, process as new request
+      clearPendingPreview();
+    }
 
     // "show templates" command
     if (
@@ -258,13 +424,8 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
       return;
     }
 
-    // Deck exists → modification (Phase 4 — basic for now)
-    addMessage({
-      role: "assistant",
-      content:
-        "Slide editing is coming soon! For now you can:\n• Click **New** to start over with different content\n• **Download** the PPTX from the slide panel\n• Click **Templates** to switch templates",
-      type: "text",
-    });
+    // Deck exists → modify via LLM
+    handleModify(trimmed);
   };
 
   // ── Render messages ────────────────────────────────────────────
@@ -278,6 +439,58 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
             onSelect={handleSelectTemplate}
             selectedId={selectedTemplateId}
           />
+        </div>
+      );
+    }
+
+    // Preview card with apply/cancel buttons
+    if (msg.type === "preview" && msg.steps?.length) {
+      return (
+        <div key={msg.id} className="px-4 py-2">
+          <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 max-w-[90%]">
+            <p className="text-sm font-medium text-blue-900 mb-3">
+              Proposed Changes:
+            </p>
+            {msg.steps.map((step) => (
+              <div key={step.step_index} className="mb-3 last:mb-0">
+                <p className="text-sm font-semibold text-blue-800">
+                  Step {step.step_index + 1}: {step.label}
+                </p>
+                <pre className="mt-1 text-xs text-blue-700 whitespace-pre-wrap pl-4 font-sans">
+                  {step.detail}
+                </pre>
+              </div>
+            ))}
+            <div className="mt-4 flex gap-2">
+              <button
+                onClick={() => handleApply(null)}
+                disabled={isGenerating}
+                className="rounded-md bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 transition-colors disabled:opacity-50"
+              >
+                Apply All
+              </button>
+              {msg.steps.length > 1 && msg.steps.map((step) => (
+                <button
+                  key={step.step_index}
+                  onClick={() => handleApply([step.step_index])}
+                  disabled={isGenerating}
+                  className="rounded-md border border-blue-300 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 transition-colors disabled:opacity-50"
+                >
+                  Step {step.step_index + 1} only
+                </button>
+              ))}
+              <button
+                onClick={() => {
+                  clearPendingPreview();
+                  addMessage({ role: "assistant", content: "Changes cancelled.", type: "text" });
+                }}
+                disabled={isGenerating}
+                className="rounded-md border border-gray-300 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         </div>
       );
     }
@@ -296,7 +509,7 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
               : "bg-white text-gray-800 shadow-sm border border-gray-100"
           }`}
         >
-          {msg.type === "generation_progress" && (
+          {(msg.type === "generation_progress" || msg.type === "modification_progress") && (
             <div className="mb-1 flex items-center gap-2">
               <div className="h-3 w-3 animate-spin rounded-full border-2 border-blue-400 border-t-transparent" />
               <span className="text-xs font-medium text-blue-600">

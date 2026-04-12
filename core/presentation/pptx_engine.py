@@ -130,24 +130,44 @@ class PptxEngine:
                     if cNvPr is not None:
                         copied_shape_names.add(cNvPr.get('name', ''))
 
-            # Clear text ONLY in shapes we copied from source (not layout shapes)
-            # Only clear if the LLM didn't target them
+            # Determine which shapes the LLM explicitly targets
             targeted_shapes = {m.get("shape_name") for m in content.get("modifications", [])}
-            # Also collect shape_path targets
             for m in content.get("modifications", []):
                 if m.get("shape_path"):
                     targeted_shapes.add(m["shape_path"].split(">")[0].strip())
 
+            # Check if any chart-draw action exists (draw_timeline, draw_process_flow)
+            has_chart_draw = any(
+                m.get("action", "").startswith("draw_") for m in content.get("modifications", [])
+            )
+
+            # Clear ALL text and table content from source shapes AND layout placeholders.
+            # Only keep: non-placeholder layout shapes (logos, decorative elements, images).
             for shape in new_slide.shapes:
-                if shape.name in layout_shape_names:
-                    continue  # never touch layout shapes (branding)
-                if shape.name not in targeted_shapes:
-                    # Clear untargeted text boxes
-                    if shape.has_text_frame:
-                        for para in shape.text_frame.paragraphs:
-                            para.clear()
-                    # Clear untargeted tables
-                    if shape.has_table:
+                if shape.name in targeted_shapes:
+                    continue  # LLM will handle this shape
+
+                is_layout = shape.name in layout_shape_names
+                if is_layout:
+                    # Layout shapes: only clear placeholders (have template sample text)
+                    is_placeholder = hasattr(shape, 'placeholder_format') and shape.placeholder_format is not None
+                    if not is_placeholder:
+                        continue  # keep logos, decorative rectangles, images
+
+                # Clear text frames
+                if shape.has_text_frame:
+                    for para in shape.text_frame.paragraphs:
+                        para.clear()
+
+                # Clear tables
+                if shape.has_table:
+                    if has_chart_draw:
+                        # If a chart is being drawn, remove the old table entirely
+                        # to prevent overlap
+                        sp = shape._element
+                        sp.getparent().remove(sp)
+                    else:
+                        # Just clear cell text
                         for row in shape.table.rows:
                             for cell in row.cells:
                                 if cell.text_frame:
@@ -169,6 +189,30 @@ class PptxEngine:
         # replace_nested_text doesn't need a top-level shape lookup
         if action == "replace_nested_text":
             self._replace_nested_text(slide, mod.get("shape_path", ""), mod.get("new_text", ""))
+            return
+
+        # Chart actions — draw directly on the slide
+        # These remove all existing non-layout content shapes first to prevent overlap
+        if action in ("draw_timeline", "draw_process_flow"):
+            from .chart_builder import build_timeline_on_slide, build_process_flow_on_slide
+            # Remove existing source shapes (text boxes, tables, groups) to clear the canvas
+            # Keep layout-inherited shapes (logos, backgrounds)
+            for shape_elem in list(slide.shapes._spTree):
+                tag = shape_elem.tag
+                local = tag.split('}')[-1] if '}' in tag else tag
+                if local in ('sp', 'graphicFrame', 'grpSp'):
+                    slide.shapes._spTree.remove(shape_elem)
+
+            if action == "draw_timeline":
+                build_timeline_on_slide(
+                    slide, mod.get("title", "Timeline"),
+                    mod.get("items", []), mod.get("columns", []),
+                )
+            else:
+                build_process_flow_on_slide(
+                    slide, mod.get("title", "Process Flow"),
+                    mod.get("steps", []),
+                )
             return
 
         shape_name = mod.get("shape_name", "")

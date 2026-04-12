@@ -38,11 +38,20 @@ export interface DeckMeta {
   download_url: string;
 }
 
+export interface PreviewStep {
+  step_index: number;
+  label: string;
+  detail: string;
+  operation_type: string;
+  affected_positions: number[];
+}
+
 export interface PresentationMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
-  type?: "text" | "template_picker" | "generation_progress" | "slide_summary";
+  type?: "text" | "template_picker" | "generation_progress" | "modification_progress" | "preview" | "slide_summary";
   data?: any;
+  steps?: PreviewStep[];
   timestamp: number;
 }

@@ -4,6 +4,7 @@ import type {
   TemplateDetail,
   DeckMeta,
   PresentationMessage,
+  PreviewStep,
 } from "@/types/presentations";
 
 interface PresentationState {
@@ -21,6 +22,11 @@ interface PresentationState {
   /* Chat */
   messages: PresentationMessage[];
   isGenerating: boolean;
+
+  /* Modification tracking */
+  affectedSlides: number[];
+  previewVersion: number;
+  pendingPreview: PreviewStep[] | null;
 
   /* Actions – templates */
   setTemplates: (t: TemplateMeta[]) => void;
@@ -40,6 +46,11 @@ interface PresentationState {
   addMessage: (msg: Omit<PresentationMessage, "id" | "timestamp">) => void;
   updateLastAssistant: (content: string, type?: PresentationMessage["type"]) => void;
   setIsGenerating: (v: boolean) => void;
+  setAffectedSlides: (indices: number[]) => void;
+  clearAffectedSlides: () => void;
+  incrementPreviewVersion: () => void;
+  setPendingPreview: (steps: PreviewStep[] | null) => void;
+  clearPendingPreview: () => void;
   clearChat: () => void;
   resetAll: () => void;
 }
@@ -57,6 +68,9 @@ export const usePresentationStore = create<PresentationState>((set) => ({
   canvasOpen: false,
   messages: [],
   isGenerating: false,
+  affectedSlides: [],
+  previewVersion: 0,
+  pendingPreview: null,
 
   setTemplates: (templates) => set({ templates }),
   setSelectedTemplate: (id) => set({ selectedTemplateId: id }),
@@ -90,6 +104,11 @@ export const usePresentationStore = create<PresentationState>((set) => ({
     }),
 
   setIsGenerating: (isGenerating) => set({ isGenerating }),
+  setAffectedSlides: (affectedSlides) => set({ affectedSlides }),
+  clearAffectedSlides: () => set({ affectedSlides: [] }),
+  incrementPreviewVersion: () => set((s) => ({ previewVersion: s.previewVersion + 1 })),
+  setPendingPreview: (pendingPreview) => set({ pendingPreview }),
+  clearPendingPreview: () => set({ pendingPreview: null }),
 
   clearChat: () =>
     set({
@@ -101,6 +120,9 @@ export const usePresentationStore = create<PresentationState>((set) => ({
       canvasOpen: false,
       activeSlideIndex: 0,
       isGenerating: false,
+      affectedSlides: [],
+      previewVersion: 0,
+      pendingPreview: null,
     }),
 
   resetAll: () =>
