@@ -87,6 +87,7 @@ class Settings:
 
         # Document Generation Configuration
         self.templates_dir = "templates"
+        self.docgen_templates_table = os.getenv("DOCGEN_TEMPLATES_TABLE", "docgentemplates")
 
         # Validate required settings
         self._validate()

@@ -137,7 +137,7 @@ export interface QueryResult {
   sources: SourceItem[];
 }
 
-/* ── Templates ────────────────────────────────────────── */
+/* ── Templates (legacy) ───────────────────────────────── */
 
 export interface TemplateInfo {
   template_id: string;
@@ -155,6 +155,72 @@ export interface TemplateInfo {
 export interface TemplatesResponse {
   templates: TemplateInfo[];
   count: number;
+}
+
+/* ── Templates (new — upload-based) ──────────────────── */
+
+export interface TemplateVariable {
+  variable_id: string;
+  display_name: string;
+  type: string;
+  description: string;
+  prompt: string;
+  required: boolean;
+  options?: string[] | null;
+  default_value?: string | null;
+  format_hint?: string | null;
+  raw_placeholders: string[];
+  context_snippet?: string | null;
+  contained_variables?: string[] | null;
+  table_columns?: string[] | null;
+}
+
+export interface TemplateListItem {
+  template_id: string;
+  name: string;
+  description: string;
+  version: number;
+  variable_count: number;
+  original_filename: string;
+  upload_timestamp: string;
+}
+
+export interface TemplateDetail {
+  template_id: string;
+  name: string;
+  description: string;
+  version: number;
+  variables_schema: TemplateVariable[];
+  placeholder_map: Record<string, string[]>;
+  original_filename: string;
+  upload_timestamp: string;
+  status: string;
+  blob_name: string;
+}
+
+export interface UploadTemplateResponse {
+  template_id: string;
+  name: string;
+  description: string;
+  variables: TemplateVariable[];
+  variable_count: number;
+}
+
+export interface InterpretResponse {
+  response: string;
+  updated_variables: Record<string, unknown>;
+  newly_filled: string[];
+}
+
+export interface GenerateFromTemplateResult {
+  success: boolean;
+  filename?: string;
+  blob_url?: string;
+  template_id?: string;
+  generation_date?: string;
+  variables_used?: Record<string, unknown>;
+  unfilled_variables: string[];
+  error?: string;
 }
 
 /* ── Upload Progress ─────────────────────────────────── */

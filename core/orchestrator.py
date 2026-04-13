@@ -215,6 +215,31 @@ class EnhancedAzureRAGOrchestrator:
                 document_generator=None
             )
 
+        # Initialize Template Service (upload / analyse / chat-fill / generate)
+        self.template_service = None
+        try:
+            from .document_generation.template_analyzer import TemplateAnalyzer
+            from .repositories.template_repository import TemplateRepository
+            from .services.template_service import TemplateService
+
+            template_repo = TemplateRepository(
+                connection_string=self.settings.azure_storage_connection_string,
+                table_name=self.settings.docgen_templates_table,
+            )
+            template_analyzer = TemplateAnalyzer(
+                llm=self.llm_provider.get_llm("smart"),
+            )
+            self.template_service = TemplateService(
+                template_repo=template_repo,
+                analyzer=template_analyzer,
+                blob_repo=self.blob_repo,
+                llm=self.llm_provider.get_llm("smart"),
+                fast_llm=self.llm_provider.get_llm("fast"),
+            )
+            self.logger.info("Template Service initialized")
+        except Exception as e:
+            self.logger.warning(f"Failed to initialize Template Service: {e}")
+
         # Initialize Anonymization V2 (human-in-the-loop entity detection + redaction)
         try:
             entity_pipeline = EntityDetectionPipeline(spacy_model=self.settings.spacy_model)
