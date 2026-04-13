@@ -19,6 +19,7 @@ export interface TemplateDetail {
   template_name: string;
   total_slides: number;
   slide_types: SlideTypeInfo[];
+  user_instructions?: string;
 }
 
 export interface SlideInfo {

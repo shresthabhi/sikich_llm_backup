@@ -112,15 +112,19 @@ def _analyze_slide_for_catalog(llm: AzureChatOpenAI, slide_data: dict,
                             "url": f"data:image/png;base64,{img_b64}", "detail": "low"
                         }},
                     ]),
-                ],
+                    ],
                 max_tokens=4096,
                 temperature=0.1,
+                timeout=120,
             )
             raw = response.content.strip()
             if raw.startswith("```"):
                 raw = "\n".join(raw.split("\n")[1:-1])
             return json.loads(raw)
         except json.JSONDecodeError:
+            if attempt < 2:
+                time.sleep(3)
+                continue
             return {"error": "JSON parse failed", "raw": raw[:500]}
         except Exception as e:
             if attempt < 2:
@@ -170,8 +174,16 @@ def build_catalog(llm: AzureChatOpenAI, pptx_path: str, output_dir: str,
     # 3. Analyze each slide
     slide_types = []
     total = len(schema["slides"])
+    analysis_start = time.time()
+    MAX_CATALOG_TIME = 900  # 15 minutes max for entire catalog
 
     for idx, (slide_data, img_path) in enumerate(zip(schema["slides"], image_paths)):
+        # Overall timeout — save what we have so far
+        if time.time() - analysis_start > MAX_CATALOG_TIME:
+            if progress_callback:
+                progress_callback(f"Timeout after {idx}/{total} slides. Saving partial catalog.", 0.9)
+            break
+
         slide_num = idx + 1
         if progress_callback:
             progress_callback(

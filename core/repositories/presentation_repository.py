@@ -145,6 +145,15 @@ class PresentationRepository:
         except Exception:
             return None
 
+    def update_template_catalog(self, template_id: str, catalog_data: dict):
+        """Update the catalog JSON for a template (e.g., to save user instructions)."""
+        entity = {
+            "PartitionKey": "template",
+            "RowKey": template_id,
+            "catalog_json": json.dumps(catalog_data),
+        }
+        self._table.update_entity(entity, mode="merge")
+
     def get_template_thumbnail_url(self, template_id: str, slide_index: int) -> Optional[str]:
         """Get SAS URL for a template slide thumbnail."""
         blob_name = f"templates/{template_id}/thumbnails/slide_{slide_index + 1:02d}.png"

@@ -24,6 +24,9 @@ export default function TemplateManager({ open, onClose }: Props) {
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [configuringId, setConfiguringId] = useState<string | null>(null);
+  const [instructions, setInstructions] = useState("");
+  const [savingInstructions, setSavingInstructions] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Refresh templates when panel opens
@@ -80,48 +83,60 @@ export default function TemplateManager({ open, onClose }: Props) {
       return;
     }
     setUploading(true);
-    setUploadStatus("Analyzing template...");
+    setUploadStatus("Starting analysis...");
 
     try {
       const formData = new FormData();
       formData.append("file", file);
       formData.append("name", file.name.replace(".pptx", ""));
 
+      // Start the background job — returns immediately
       const response = await fetch("/api/presentations/templates", {
         method: "POST",
         body: formData,
       });
+      const result = await response.json();
+      const jobId = result.data?.job_id;
 
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder();
-
-      if (reader) {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const text = decoder.decode(value, { stream: true });
-          for (const line of text.split("\n")) {
-            if (!line.startsWith("data: ")) continue;
-            try {
-              const event = JSON.parse(line.slice(6));
-              if (event.type === "progress")
-                setUploadStatus(event.message);
-              if (event.type === "done")
-                setUploadStatus("Template registered!");
-              if (event.type === "error")
-                setUploadStatus(`Error: ${event.message}`);
-            } catch {}
-          }
-        }
+      if (!jobId) {
+        setUploadStatus("Error: Could not start analysis");
+        setUploading(false);
+        return;
       }
 
-      const updated = await listTemplates();
-      setTemplates(updated);
+      // Poll for job status every 2 seconds
+      const poll = setInterval(async () => {
+        try {
+          const statusRes = await fetch(
+            `/api/presentations/templates/job/${jobId}`,
+          );
+          const statusData = await statusRes.json();
+          const job = statusData.data;
+
+          if (job.status === "running") {
+            setUploadStatus(job.current_item || "Analyzing slides...");
+          } else if (job.status === "completed") {
+            clearInterval(poll);
+            setUploadStatus("Template registered!");
+            const updated = await listTemplates();
+            setTemplates(updated);
+            setTimeout(() => setUploadStatus(""), 3000);
+            setUploading(false);
+          } else if (job.status === "failed") {
+            clearInterval(poll);
+            setUploadStatus(`Error: ${job.error_message || "Analysis failed"}`);
+            setTimeout(() => setUploadStatus(""), 5000);
+            setUploading(false);
+          }
+        } catch {
+          clearInterval(poll);
+          setUploadStatus("Error checking status");
+          setUploading(false);
+        }
+      }, 2000);
     } catch (err: any) {
       setUploadStatus(`Upload failed: ${err?.message ?? "Unknown error"}`);
-    } finally {
       setUploading(false);
-      setTimeout(() => setUploadStatus(""), 3000);
     }
   };
 
@@ -236,6 +251,72 @@ export default function TemplateManager({ open, onClose }: Props) {
                         ))}
                       </div>
 
+                      {/* Existing instructions */}
+                      {expandedDetail?.user_instructions && configuringId !== templateId && (
+                        <div className="mb-3 rounded bg-amber-50 border border-amber-200 p-2">
+                          <p className="text-[10px] font-medium text-amber-800">Custom instructions:</p>
+                          <p className="text-[10px] text-amber-700 whitespace-pre-wrap mt-1">
+                            {expandedDetail.user_instructions}
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Configure panel */}
+                      {configuringId === templateId && (
+                        <div className="mb-3 border-t pt-3">
+                          <p className="text-xs font-medium text-gray-600 mb-1">
+                            Template Instructions
+                          </p>
+                          <p className="text-[10px] text-gray-400 mb-2">
+                            Tell the AI how to use this template. Describe elements by their visible content, not technical names.
+                          </p>
+                          <div className="mb-2 rounded bg-gray-100 p-2 text-[10px] text-gray-500">
+                            <p className="font-medium mb-1">This template has:</p>
+                            {expandedDetail?.slide_types.map((st) => (
+                              <p key={st.slide_id}>
+                                Slide {st.slide_index + 1}: {st.display_name} — {st.best_for}
+                              </p>
+                            ))}
+                          </div>
+                          <textarea
+                            value={instructions}
+                            onChange={(e) => setInstructions(e.target.value)}
+                            placeholder={"Examples:\n\u2022 The logo area at the bottom should never be modified\n\u2022 The cost table should always have 4 columns\n\u2022 Slide 3 is for project timeline, not general bullets\n\u2022 Always include a closing slide with contact info"}
+                            className="w-full rounded border border-gray-300 p-2 text-xs focus:border-blue-500 focus:outline-none"
+                            rows={5}
+                          />
+                          <div className="mt-2 flex gap-2">
+                            <button
+                              onClick={async () => {
+                                setSavingInstructions(true);
+                                try {
+                                  await fetch(`/api/presentations/templates/${encodeURIComponent(templateId)}`, {
+                                    method: "PATCH",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ user_instructions: instructions }),
+                                  });
+                                  const detail = await getTemplate(templateId);
+                                  setExpandedDetail(detail);
+                                  setConfiguringId(null);
+                                } catch {} finally {
+                                  setSavingInstructions(false);
+                                }
+                              }}
+                              disabled={savingInstructions}
+                              className="rounded-md bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 transition-colors disabled:opacity-50"
+                            >
+                              {savingInstructions ? "Saving..." : "Save Instructions"}
+                            </button>
+                            <button
+                              onClick={() => setConfiguringId(null)}
+                              className="rounded-md border border-gray-300 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 transition-colors"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Action buttons */}
                       <div className="flex gap-2">
                         <button
@@ -243,6 +324,19 @@ export default function TemplateManager({ open, onClose }: Props) {
                           className="flex-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 transition-colors"
                         >
                           Use this template
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (configuringId === templateId) {
+                              setConfiguringId(null);
+                            } else {
+                              setConfiguringId(templateId);
+                              setInstructions(expandedDetail?.user_instructions || "");
+                            }
+                          }}
+                          className="rounded-md border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 transition-colors"
+                        >
+                          {configuringId === templateId ? "Close" : "Configure"}
                         </button>
                         <button
                           onClick={() => handleDelete(templateId)}

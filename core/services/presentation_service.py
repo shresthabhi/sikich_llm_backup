@@ -114,6 +114,14 @@ class PresentationService(BaseService):
     def delete_template(self, template_id: str) -> bool:
         return self._repo.delete_template(template_id)
 
+    def update_template_instructions(self, template_id: str, instructions: str):
+        """Save user-provided instructions for a template."""
+        catalog_data = self._repo.get_template_catalog(template_id)
+        if not catalog_data:
+            raise FileNotFoundError(f"Template '{template_id}' not found")
+        catalog_data["user_instructions"] = instructions
+        self._repo.update_template_catalog(template_id, catalog_data)
+
     # ── Presentation Generation ─────────────────────────────────────
 
     def generate_presentation_steps(self, template_id: str, content: str):
@@ -354,6 +362,12 @@ class PresentationService(BaseService):
             llm_lineup = pending["lineup"]
             llm_contents = pending["slide_contents"]
             affected = pending["affected_positions"]
+            # Detect if pending includes structural changes
+            has_structural = any(
+                s.get("operation_type") in ("slide_delete", "slide_add", "slide_reorder")
+                for s in pending.get("steps", [])
+            )
+            operation = "slide_add" if has_structural else "content_edit"
             # Clear pending before building
             deck_state.pop("pending_modifications", None)
 
@@ -432,13 +446,31 @@ class PresentationService(BaseService):
 
     def _merge_modifications(self, llm_lineup, llm_contents, original_lineup, original_contents, affected, operation):
         """Merge LLM output with original state — only use LLM data for affected positions."""
+        self.logger.info(f"Merge: operation={operation}, affected={affected}, llm_contents_keys={list(llm_contents.keys())}, llm_lineup_len={len(llm_lineup)}")
+
         if operation in ("content_edit", "bulk_edit", "apply_confirmed") and llm_lineup:
             new_lineup = list(original_lineup)
             new_contents = dict(original_contents)
             for pos in affected:
                 pos_key = str(pos)
-                if pos_key in llm_contents:
-                    new_contents[pos_key] = llm_contents[pos_key]
+                llm_mods = llm_contents.get(pos_key, {})
+                if llm_mods and llm_mods.get("modifications"):
+                    new_contents[pos_key] = llm_mods
+                    self.logger.info(f"Merge: position {pos} updated with {len(llm_mods['modifications'])} modifications")
+                else:
+                    # Try alternate keys — LLM might have used different key format
+                    found = False
+                    for key in llm_contents:
+                        if key == pos_key or key == str(pos):
+                            mods = llm_contents[key]
+                            if mods and mods.get("modifications"):
+                                new_contents[pos_key] = mods
+                                found = True
+                                self.logger.info(f"Merge: position {pos} found under alt key '{key}'")
+                                break
+                    if not found:
+                        self.logger.warning(f"Merge: position {pos} has no LLM modifications (keys tried: {pos_key}), keeping original")
+                # Update lineup entry
                 for entry in llm_lineup:
                     if entry.get("pos_key") == pos_key and pos < len(new_lineup):
                         new_lineup[pos] = entry
@@ -716,8 +748,9 @@ class PresentationService(BaseService):
 
         return SlideCatalog(
             template_name=catalog_data.get("template_name", template_id),
-            source_pptx="",  # Will be downloaded from blob when needed
+            source_pptx="",
             total_slides=catalog_data.get("total_slides", 0),
             slide_types=slide_types,
             analyzed_at=catalog_data.get("analyzed_at", ""),
+            user_instructions=catalog_data.get("user_instructions", ""),
         )

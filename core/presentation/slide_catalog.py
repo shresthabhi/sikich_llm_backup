@@ -45,6 +45,7 @@ class SlideCatalog:
     slide_types: list[SlideType]
     catalog_dir: str = ""
     analyzed_at: str = ""
+    user_instructions: str = ""
 
     def get_slide_type(self, slide_id: str) -> SlideType | None:
         for st in self.slide_types:
@@ -61,6 +62,8 @@ class SlideCatalog:
     def summary(self) -> str:
         """Return a text summary of all slide types for the LLM."""
         lines = [f"Template: {self.template_name} ({self.total_slides} slides)\n"]
+        if self.user_instructions:
+            lines.append(f"TEMPLATE INSTRUCTIONS (from user — follow these strictly):\n{self.user_instructions}\n")
         for st in self.slide_types:
             lines.append(f"[{st.slide_id}] slide_index={st.slide_index} | {st.slide_type} — {st.purpose}")
             lines.append(f"  Best for: {st.best_for}")
@@ -68,6 +71,11 @@ class SlideCatalog:
             lines.append(f"  Content slots (use shape_name in modifications):")
             for s in st.content_slots:
                 lines.append(f"    - slot_name=\"{s.slot_name}\" shape_name=\"{s.shape_name}\" accepts={s.accepts}")
+            if st.fixed_elements:
+                lines.append(f"  Fixed elements (DO NOT modify or remove — these are branding/decoration):")
+                for fe in st.fixed_elements:
+                    desc = fe.get("description", fe.get("shape_name", "unknown"))
+                    lines.append(f"    - {desc}")
             lines.append("")
         return "\n".join(lines)
 

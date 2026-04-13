@@ -5,7 +5,6 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from queue import Queue
 
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException
 from fastapi.responses import RedirectResponse, StreamingResponse
@@ -45,40 +44,81 @@ async def register_template(
     name: str = Form(...),
 ):
     service = _get_service()
+    orch = get_orchestrator()
+    job_svc = getattr(orch, "job_history_service", None)
+
     suffix = Path(file.filename or "template.pptx").suffix
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         content = await file.read()
         tmp.write(content)
         tmp_path = tmp.name
 
-    q: Queue = Queue()
+    # Create a job record for tracking
+    job_id = None
+    if job_svc:
+        job_id = job_svc.create_job("template_analysis", f"Analyzing template: {name}", total_items=1)
 
     def _run():
         try:
             def progress_cb(message, progress):
-                q.put({"type": "progress", "message": message, "progress": progress})
+                if job_svc and job_id:
+                    job_svc.update_progress(
+                        "template_analysis", job_id,
+                        current=int(progress * 100),
+                        current_item=message,
+                    )
 
             result_data = service.register_template(tmp_path, name, progress_callback=progress_cb)
-            q.put({"type": "done", "data": result_data})
+
+            if job_svc and job_id:
+                job_svc.complete_job(
+                    "template_analysis", job_id,
+                    result_summary={"template_id": name.replace(" ", "_").replace("/", "_")[:60]},
+                )
         except Exception as e:
-            q.put({"type": "error", "message": str(e)})
+            if job_svc and job_id:
+                job_svc.fail_job("template_analysis", job_id, error_message=str(e))
         finally:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-            q.put(None)  # sentinel
 
     threading.Thread(target=_run, daemon=True).start()
 
-    def event_generator():
-        while True:
-            item = q.get()
-            if item is None:
-                break
-            yield f"data: {json.dumps(item)}\n\n"
+    # Return immediately — frontend polls for status
+    return APIResponse.ok({
+        "job_id": job_id,
+        "status": "processing",
+        "message": f"Analyzing template '{name}'...",
+    })
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+@router.get("/templates/job/{job_id}")
+async def get_template_job_status(job_id: str):
+    """Poll for template analysis job status."""
+    orch = get_orchestrator()
+    job_svc = getattr(orch, "job_history_service", None)
+    if not job_svc:
+        raise HTTPException(status_code=503, detail="Job tracking not available")
+    job = job_svc.get_job("template_analysis", job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return APIResponse.ok(job)
+
+
+class UpdateTemplateRequest(BaseModel):
+    user_instructions: str
+
+
+@router.patch("/templates/{template_id}")
+async def update_template_instructions(template_id: str, req: UpdateTemplateRequest):
+    """Save user-provided instructions for how this template should be used."""
+    try:
+        _get_service().update_template_instructions(template_id, req.user_instructions)
+        return APIResponse.ok({"updated": template_id})
+    except FileNotFoundError:
+        return APIResponse.fail(f"Template '{template_id}' not found")
 
 
 @router.delete("/templates/{template_id}")
@@ -93,7 +133,7 @@ async def get_thumbnail(template_id: str, slide_index: int):
     """Redirect to SAS URL for the thumbnail image."""
     url = _get_service().get_template_thumbnail_url(template_id, slide_index)
     if url:
-        return RedirectResponse(url)
+        return RedirectResponse(url, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     raise HTTPException(status_code=404, detail="Thumbnail not found")
 
 
@@ -221,7 +261,7 @@ async def get_slide_preview(deck_id: str, slide_index: int):
     """Redirect to SAS URL for preview image."""
     url = _get_service().get_deck_slide_preview_url(deck_id, slide_index)
     if url:
-        return RedirectResponse(url)
+        return RedirectResponse(url, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     raise HTTPException(status_code=404, detail="Slide preview not found")
 
 
