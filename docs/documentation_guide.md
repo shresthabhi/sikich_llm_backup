@@ -11,7 +11,10 @@ These diagrams provide a high-level overview of the entire system and its core w
 ### Core Use-Case Flows
 
 -   **[Chat/Messaging Flow](./image_documentation/use-cases/chat_flow.md)**: Sequence diagram detailing how a user's question is processed by the RAG pipeline.
--   **[File Upload Flow](./image_documentation/use-cases/file_upload_flow.md)**: Sequence diagram showing the end-to-end process of ingesting a new document.
+-   **[File Upload Flow](./image_documentation/use-cases/file_upload_flow.md)**: Sequence diagram showing the end-to-end process of ingesting a new document, including Doc Intelligence and OCR.
+-   **[Document Generation Flow](./image_documentation/use-cases/document_generation_flow.md)**: **NEW** End-to-end sequence for creating documents from templates via AI-assisted extraction.
+-   **[Advanced Retrieval Flow](./image_documentation/use-cases/advanced_retrieval_flow.md)**: **NEW** Multi-stage retrieval: rewriting, hybrid search, and re-ranking.
+-   **[Anonymization Flow](./image_documentation/use-cases/anonymization_flow.md)**: **NEW** Human-in-the-loop entity discovery, approval, and redaction.
 -   **[Data Reprocessing Flow](./image_documentation/use-cases/reprocessing_flow.md)**: Sequence diagram illustrating how existing documents are re-processed for metadata enrichment.
 -   **[Analysis of Document Triggers](./image_documentation/use-cases/document_triggers_analysis.md)**: An explanation of why a separate trigger diagram is not applicable to the current synchronous architecture.
 
@@ -28,17 +31,26 @@ The `core` layer contains the heart of the application's business logic.
 -   **[Directory Map](./image_documentation/core/directory_map.md)**: A visual map of all files and folders in the `core` layer.
 -   **[Internal Dependency Graph](./image_documentation/core/internal_dependencies.md)**: Shows how the services, repositories, and other components are wired together.
 -   **Sub-folder Deep Dives**:
-    -   [Agent](./image_documentation/core/deep_dive_agent.md)
-    -   [Config](./image_documentation/core/deep_dive_config.md)
-    -   [Document Generation](./image_documentation/core/deep_dive_document_generation.md)
-    -   [LLM](./image_documentation/core/deep_dive_llm.md)
-    -   [Models](./image_documentation/core/deep_dive_models.md)
-    -   [Processing](./image_documentation/core/deep_dive_processing.md)
-    -   [Repositories](./image_documentation/core/deep_dive_repositories.md)
-    -   [Retrieval](./image_documentation/core/deep_dive_retrieval.md)
-    -   [Services](./image_documentation/core/deep_dive_services.md)
-    -   [Utils](./image_documentation/core/deep_dive_utils.md)
+    -   [Agent](./image_documentation/core/deep_dive_agent.md): LangGraph executor and thinking process.
+    -   [Query Classifier](./image_documentation/core/deep_dive_query_classifier.md): **NEW** Intent detection and dynamic tool selection.
+    -   [Config](./image_documentation/core/deep_dive_config.md): Pydantic settings and retrieval configuration.
+    -   [Doc Intelligence & OCR](./image_documentation/core/deep_dive_doc_intelligence.md): **NEW** High-fidelity parsing and image-to-text fallbacks.
+    -   [Smart Chunker](./image_documentation/core/deep_dive_chunker.md): **NEW** Two-stage header-aware splitting and table protection.
+    -   [Anonymization Pipeline](./image_documentation/core/deep_dive_anonymization.md): **NEW** V2 entity detection and placeholder mapping.
+    -   [Document Generation](./image_documentation/core/deep_dive_document_generation.md): Template analyzer and generator.
+    -   [Template Service](./image_documentation/core/deep_dive_template_service.md): **NEW** Orchestration of template analysis and doc creation.
+    -   [LLM](./image_documentation/core/deep_dive_llm.md): Azure OpenAI provider.
+    -   [Models](./image_documentation/core/deep_dive_models.md): Metadata and schema definitions.
+    -   [Repositories](./image_documentation/core/deep_dive_repositories.md): Data access layer (Blob, Table, Search, Graph).
+    -   [Retrieval](./image_documentation/core/deep_dive_retrieval.md): Advanced retrieval pipeline components.
+    -   [Dynamic Graph Extractor](./image_documentation/core/deep_dive_graph_extractor.md): **NEW** LLM-driven relationship extraction.
+    -   [Services](./image_documentation/core/deep_dive_services.md): Business logic units.
+    -   [Background Jobs](./image_documentation/core/deep_dive_jobs.md): **NEW** Persistent task tracking and status.
+    -   [Utils](./image_documentation/core/deep_dive_utils.md): Logging and common helpers.
 -   **File Logic Diagrams**:
+    -   [Advanced Retrieval Logic](./image_documentation/core/logic_advanced_retriever.md): **NEW** Stages of rewriting, hybrid search, and reranking.
+    -   [Anonymization Logic Flow](./image_documentation/core/logic_anonymization.md): **NEW** Discovery vs. Redaction workflows.
+    -   [Reprocessing Logic](./image_documentation/core/logic_reprocessing_service.md): **NEW** Multi-step document enrichment pipeline.
     -   [EnhancedAzureRAGOrchestrator](./image_documentation/core/logic_orchestrator.md)
     -   [IngestService](./image_documentation/core/logic_ingest_service.md)
     -   [QueryService](./image_documentation/core/logic_query_service.md)
@@ -70,10 +82,15 @@ The `frontend` layer contains the React-based single-page application.
 -   **Sub-folder Deep Dives**:
     -   [API](./image_documentation/frontend/deep_dive_api.md)
     -   [Components](./image_documentation/frontend/deep_dive_components.md)
+    -   [Anonymization UI](./image_documentation/frontend/deep_dive_anonymization_ui.md): **NEW** Pending review and redact list management.
+    -   [Jobs UI](./image_documentation/frontend/deep_dive_jobs_ui.md): **NEW** Global status indicator and polling.
+    -   [Templates UI](./image_documentation/frontend/deep_dive_templates_ui.md): **NEW** Interactive preview and generation workflow.
     -   [Hooks](./image_documentation/frontend/deep_dive_hooks.md)
     -   [Stores](./image_documentation/frontend/deep_dive_stores.md)
     -   [Types](./image_documentation/frontend/deep_dive_types.md)
 -   **File Logic Diagrams**:
+    -   [Upload Stream Logic](./image_documentation/frontend/logic_upload_stream.md): **NEW** SSE-based real-time progress.
+    -   [Stream Abort (AbortController)](./image_documentation/frontend/logic_stream_abort.md): **NEW** Graceful interruption of queries and uploads.
     -   [useAsk Hook](./image_documentation/frontend/logic_use_ask.md)
     -   [useDocuments Hook](./image_documentation/frontend/logic_use_documents.md)
 
