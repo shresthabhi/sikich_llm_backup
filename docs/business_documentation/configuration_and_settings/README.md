@@ -1,425 +1,147 @@
 # Configuration & Settings Guide
 
-This guide helps business teams customize the Sikich Assistant to fit their specific needs. Learn where settings are located, what can be changed, and how changes affect the system.
+This guide documents **every setting that can actually be changed** in the Sikich Assistant. Each setting listed here maps to real code — no fictional options.
+
+> **How the system is configured**: All behavioral settings are controlled via **environment variables** in a `.env` file at the project root. AI behavior is controlled via **prompt strings** in Python source files.
 
 ---
 
-## Overview: What Can Be Customized?
+## Where Settings Live
+
+```
+Project_v1/
+├── .env                                ← Environment variables (all behavior toggles, 
+│                                         limits, API keys, feature flags)
+│
+├── core/config/settings.py             ← Reads .env and hardcoded constants
+│                                         (chunk_size=1000, chunk_overlap=150)
+│
+├── core/agent/prompts.py               ← Agent system prompts (behavior rules)
+│
+├── core/retrieval/query_rewriter.py    ← Query rewriting prompt
+├── core/retrieval/reranker.py          ← Reranking prompt
+├── core/processing/graph_extractor.py  ← Graph entity extraction prompt
+├── core/document_generation/
+│   ├── template_analyzer.py            ← Template variable detection prompt
+│   └── variable_collector.py           ← Variable extraction prompt
+│
+├── templates/
+│   ├── schemas/*.json                  ← Template variable schemas
+│   └── docx/*.docx                     ← DOCX template files
+│
+└── api/config.py                       ← API-level settings (CORS, debug)
+```
+
+---
+
+## What's Configurable vs. Hardcoded
+
+### ✅ Configurable via `.env`
+- Azure service credentials and endpoints
+- LLM deployment names (smart/fast)
+- LLM temperature
+- Retrieval tuning (top-K, candidate count, hybrid search, query rewriting, reranking toggles)
+- Anonymization (on/off, SpaCy model, name table names, LLM extraction toggle)
+- Enrichment text limits (summary chars, entity extraction chars)
+- Logging level, agent trace verbosity
+- Graph database connection (optional)
+- Cohere reranker key (optional)
+- Azure Document Intelligence (optional, for table-heavy PDFs)
+- API CORS origins, debug mode
+
+### ✏️ Configurable by editing Python files (no restart-free toggle)
+- Agent system prompts (PROMPT_BASE, PROMPT_SEARCH, PROMPT_GENERATE, etc.)
+- Tool descriptions (shown to the agent)
+- Anonymized mode rules (how AI behaves in anonymized mode)
+- Specialized prompts (query rewriter, reranker, graph extractor)
+- Templates (add/remove/modify DOCX + schema pairs)
+
+### ❌ Hardcoded (cannot be changed via config)
+- `chunk_size = 1000` (in `core/config/settings.py:38`)
+- `chunk_overlap = 150` (in `core/config/settings.py:39`)
+- `azure_openai_api_version = "2024-02-01"` (in `core/config/settings.py:25`)
+- `n_variants = 3` — number of query variants generated (in `core/retrieval/query_rewriter.py`)
+- `templates_dir = "templates"` (in `core/config/settings.py:89`)
+- `MAX_TOOL_CALLS` default max iterations ceiling — though configurable, changing via env requires understanding agent loop behavior
+
+To change hardcoded values, you must edit the Python file directly.
+
+---
+
+## Guide Index
+
+### Environment-variable guides (most common)
+
+| Guide | What it covers |
+|---|---|
+| [Environment Variables Reference](environment_variables.md) | Complete list of every `.env` variable, defaults, and what it controls |
+| [Retrieval & Search Tuning](retrieval_tuning.md) | `RETRIEVAL_*` vars — hybrid search, query rewriting, reranking, top-K |
+| [Anonymization Configuration](anonymization_configuration.md) | `ANONYMIZATION_*` vars + name tables in Azure Table Storage |
+| [Enrichment Limits](enrichment_limits.md) | How much text is sent to the LLM for summaries and entity extraction |
+| [Optional Services](optional_services.md) | Graph database, Cohere, Document Intelligence — when/how to enable |
+| [Logging & Observability](logging_and_observability.md) | `SIKICH_LOG_LEVEL`, `AGENT_TRACE_LEVEL` |
+
+### Prompt and behavior guides
+
+| Guide | What it covers |
+|---|---|
+| [Agent Prompt Customization](prompt_customization.md) | How to edit the agent's instruction prompts — what each section does and how changes affect behavior |
+| [Template Configuration](template_configuration.md) | What templates exist, where they live, and how to add a new one |
+
+---
+
+## Change Workflow (All .env Changes)
 
 ```mermaid
-graph TB
-    A["Sikich Configuration Areas"]
-    
-    A --> B["🔧 System Settings"]
-    A --> C["🤖 AI Model Settings"]
-    A --> D["🔍 Search Settings"]
-    A --> E["📋 Template Settings"]
-    A --> F["🎨 UI Customization"]
-    
-    B --> B1["Performance tuning"]
-    B --> B2["Storage options"]
-    B --> B3["Logging levels"]
-    
-    C --> C1["Model selection"]
-    C --> C2["Model parameters"]
-    C --> C3["AI behavior"]
-    
-    D --> D1["Search behavior"]
-    D --> D2["Ranking weights"]
-    D --> D3["Result limits"]
-    
-    E --> E1["Available templates"]
-    E --> E2["Variable schemas"]
-    E --> E3["Custom templates"]
-    
-    F --> F1["Branding"]
-    F --> F2["UI appearance"]
-    F --> F3["Workflows"]
+flowchart LR
+    A["Edit .env file"] --> B["Restart FastAPI backend<br/>(uvicorn reload or redeploy)"]
+    B --> C["Verify: check /api/health"]
+    C --> D["Test: ask a question or<br/>upload a file"]
+    D --> E{"Behaves as expected?"}
+    E -->|"Yes"| F["Done"]
+    E -->|"No"| G["Revert .env change<br/>restart again"]
 ```
 
----
-
-## Quick Navigation
-
-### By Role
-
-- **IT/DevOps**: [System Configuration](system_configuration.md) — Infrastructure, performance, storage
-- **AI/Data Teams**: [AI Model Settings](ai_model_settings.md) — LLM selection, prompts, behavior
-- **Business Users**: [User Settings](user_settings.md) — Preferences, workflows, templates
-- **Administrators**: [Administrator Settings](administrator_settings.md) — Permissions, security, policies
-
-### By Change Type
-
-- **I want to change search behavior**: [Search Settings](search_settings.md)
-- **I want to customize AI responses**: [AI Model Settings](ai_model_settings.md)
-- **I want to modify document generation**: [Template Settings](template_settings.md)
-- **I want to adjust system performance**: [System Configuration](system_configuration.md)
-- **I want to change the AI prompts**: [Prompt Customization](prompt_customization.md)
-- **I need to configure security**: [Security Settings](security_settings.md)
+**Important**: `.env` changes require a backend restart. The running process reads env vars once at startup.
 
 ---
 
-## Where Settings Are Stored
-
-### Configuration Storage Locations
-
-```
-Sikich Assistant Configuration Structure:
-
-Project Root
-├── .env                              ← Environment variables
-│   ├── API keys and endpoints
-│   ├── Database connections
-│   └── Feature flags
-│
-├── config/                           ← Application configuration
-│   ├── system_config.json           (System behavior)
-│   ├── ai_config.json               (AI model settings)
-│   ├── search_config.json           (Search behavior)
-│   └── ui_config.json               (User interface)
-│
-├── templates/                        ← Document templates
-│   ├── docx/                        (Template files)
-│   └── schemas/                     (Variable definitions)
-│
-├── prompts/                         ← AI prompts
-│   ├── system_prompts.yaml          (Agent behavior)
-│   ├── extraction_prompts.yaml      (Entity extraction)
-│   └── summarization_prompts.yaml   (Summary generation)
-│
-└── deployment/                      ← Infrastructure
-    └── docker-compose.yml           (Container setup)
-```
-
----
-
-## Common Configuration Scenarios
-
-### Scenario 1: "Searches are giving irrelevant results"
-
-**Solution**: Adjust search weighting
-
-1. Go to: [Search Settings](search_settings.md)
-2. Review: Semantic vs. keyword weighting
-3. Adjust: Increase semantic weight to 50%
-4. Test: Run sample searches
-5. Monitor: Track improvement
-
-**Time to implement**: 5 minutes
-**Impact**: Immediate (next search query)
-
----
-
-### Scenario 2: "AI responses are too technical/not detailed enough"
-
-**Solution**: Modify AI prompts
-
-1. Go to: [Prompt Customization](prompt_customization.md)
-2. Locate: Agent system prompt
-3. Adjust: Tone and detail level instructions
-4. Test: Ask sample questions
-5. Deploy: Changes take effect immediately
-
-**Time to implement**: 10-20 minutes
-**Impact**: All future AI responses
-
----
-
-### Scenario 3: "Document generation is missing important sections"
-
-**Solution**: Update templates and variables
-
-1. Go to: [Template Settings](template_settings.md)
-2. Edit: Target template
-3. Add: New sections/variables
-4. Define: Variable schema
-5. Test: Generate sample documents
-
-**Time to implement**: 30-60 minutes
-**Impact**: New documents generated with updated template
-
----
-
-### Scenario 4: "System is slow during peak hours"
-
-**Solution**: Optimize performance settings
-
-1. Go to: [System Configuration](system_configuration.md)
-2. Review: Resource allocation
-3. Adjust: Cache settings, timeout values
-4. Monitor: Performance metrics
-5. Scale: Add resources if needed
-
-**Time to implement**: 15-30 minutes (+ scaling time)
-**Impact**: Improved response times
-
----
-
-## Change Management Process
-
-### For Any Setting Change
+## Change Workflow (Prompt Changes)
 
 ```mermaid
-sequenceDiagram
-    actor User
-    User->>+Docs: Review current config
-    Docs-->>-User: Current settings documented
-    
-    User->>+System: Identify setting to change
-    System-->>-User: Shows impact analysis
-    
-    User->>+Backup: Backup current config
-    Backup-->>-User: Backup created
-    
-    User->>+Config: Make change
-    Config-->>-User: Change saved
-    
-    User->>+Test: Test in non-prod
-    Test-->>-User: Results verified
-    
-    User->>+Deploy: Deploy to production
-    Deploy-->>-User: Change live
-    
-    User->>+Monitor: Monitor impact
-    Monitor-->>-User: Performance metrics
-    
-    alt Issue detected
-        User->>+Rollback: Revert change
-        Rollback-->>-User: Rolled back
-    else All good
-        User->>+Document: Document change
-        Document-->>-User: Documented for audit
-    end
+flowchart LR
+    A["Edit Python file<br/>(e.g., core/agent/prompts.py)"] --> B["Save file"]
+    B --> C["Restart backend"]
+    C --> D["Test: ask questions that<br/>exercise the changed prompt section"]
+    D --> E{"Agent behaves correctly?"}
+    E -->|"Yes"| F["Commit change to git"]
+    E -->|"No"| G["Revert edit, restart again"]
 ```
 
----
-
-## Configuration Categories
-
-### 🔧 System Configuration
-**When to use**: Performance, infrastructure, storage
-
-Topics covered:
-- Performance tuning
-- Resource limits
-- Storage options
-- Logging configuration
-- Backup settings
-- Cloud provider settings
-
-→ Go to: [System Configuration](system_configuration.md)
+**Important**: Prompt changes require backend restart. There is no hot-reload.
 
 ---
 
-### 🤖 AI Model Settings
-**When to use**: AI behavior, model selection, response quality
+## What Is NOT Configurable (Common Misconceptions)
 
-Topics covered:
-- Which LLM model to use (fast vs. smart)
-- Temperature and creativity settings
-- Token limits
-- Response formatting
-- Model-specific parameters
+The Sikich Assistant does **not** currently support:
 
-→ Go to: [AI Model Settings](ai_model_settings.md)
+- A `config.json` or `search_config.json` file — there is no JSON-based configuration
+- Per-user preferences (no user settings API)
+- A settings UI in the frontend for admins
+- Ranking weight sliders (semantic vs. keyword weights) — Azure AI Search handles this internally
+- Caching TTL configuration (no result cache exists)
+- Query expansion dictionaries (rewriter generates variants at runtime, uses no static list)
+- Keyword boosting tables
+- Metadata field weights
 
----
-
-### 🔍 Search Settings
-**When to use**: Search quality, relevance, result ranking
-
-Topics covered:
-- Semantic vs. keyword weighting
-- Query rewriting options
-- Re-ranking behavior
-- Result limits
-- Index optimization
-
-→ Go to: [Search Settings](search_settings.md)
-
----
-
-### 📋 Template Settings
-**When to use**: Document generation, custom documents
-
-Topics covered:
-- Available templates
-- Custom template creation
-- Variable definitions
-- Template metadata
-
-→ Go to: [Template Settings](template_settings.md)
-
----
-
-### 🎨 UI Customization
-**When to use**: User interface, branding, workflows
-
-Topics covered:
-- Company branding
-- UI theme and appearance
-- Available workflows
-- Feature visibility
-
-→ Go to: [User Settings](user_settings.md)
-
----
-
-### 🔐 Security Settings
-**When to use**: Security, permissions, data protection
-
-Topics covered:
-- Access control policies
-- Encryption settings
-- Data retention policies
-- Audit logging
-
-→ Go to: [Security Settings](security_settings.md)
-
----
-
-### 📝 Prompt Customization
-**When to use**: Fine-tuning AI behavior and responses
-
-Topics covered:
-- System prompts
-- Extraction prompts
-- Summarization prompts
-- Custom instruction templates
-
-→ Go to: [Prompt Customization](prompt_customization.md)
-
----
-
-### 👥 Administrator Settings
-**When to use**: User management, permissions, organization
-
-Topics covered:
-- User roles and permissions
-- Organization structure
-- API key management
-- Usage policies
-
-→ Go to: [Administrator Settings](administrator_settings.md)
-
----
-
-## Understanding Configuration Impact
-
-### Low Risk Changes ✅
-(Can usually be reverted quickly)
-
-```
-├─ Adjusting search weights
-├─ Changing logging levels
-├─ Updating prompts
-├─ Modifying UI settings
-└─ Adjusting timeout values
-
-Risk level: LOW
-Revert time: < 5 minutes
-Testing needed: Recommended
-```
-
-### Medium Risk Changes ⚠️
-(Require testing, some impact)
-
-```
-├─ Changing AI models
-├─ Modifying storage settings
-├─ Updating template structure
-├─ Changing cache settings
-└─ Adjusting performance parameters
-
-Risk level: MEDIUM
-Revert time: 15-30 minutes
-Testing needed: Required in staging
-```
-
-### High Risk Changes ⚠️⚠️
-(Require careful planning)
-
-```
-├─ Changing database type
-├─ Modifying security policies
-├─ Major infrastructure changes
-├─ Deleting data/templates
-└─ Changing authentication
-
-Risk level: HIGH
-Revert time: Hours
-Testing needed: Full staging deployment
-Approval needed: Recommended
-```
-
----
-
-## Configuration Checklists
-
-### Before Making Any Change
-
-- [ ] Document current setting value
-- [ ] Understand why change is needed
-- [ ] Review impact analysis
-- [ ] Check dependencies
-- [ ] Plan rollback procedure
-- [ ] Schedule change window (if needed)
-- [ ] Notify stakeholders
-- [ ] Have backup ready
-
-### After Making a Change
-
-- [ ] Verify change took effect
-- [ ] Test functionality affected
-- [ ] Monitor for issues
-- [ ] Check performance impact
-- [ ] Document actual results
-- [ ] Update configuration log
-- [ ] Share findings with team
-
----
-
-## Common Pitfalls & How to Avoid
-
-| Pitfall | Why It Happens | How to Avoid |
-|---------|---------------|------------|
-| **Forgot to restart** | Changed .env but didn't reload | Always restart service after .env changes |
-| **Broke AI prompts** | Corrupted YAML syntax | Use validator before deploying |
-| **Cache problems** | Old cached values | Clear cache after config changes |
-| **Template issues** | Invalid variable names | Test template generation before deployment |
-| **Performance degradation** | Settings too loose | Start conservative, then tune |
-| **Lost settings** | No backup before change | Always backup configuration |
-| **Partial deployment** | Changed some but not all settings | Deploy entire config set, not piecemeal |
+Any documentation claiming these exist is wrong — including my earlier drafts.
 
 ---
 
 ## Getting Help
 
-### Need to change something?
-
-1. **Find the setting**: Look at the navigation above
-2. **Read the guide**: Each section has detailed instructions
-3. **Try in staging**: Test changes before production
-4. **Ask questions**: Use the Q&A section in each guide
-5. **Escalate**: Contact admin team if unsure
-
-### Configuration is Too Complex?
-
-→ Start with [Quick Start Configurations](quick_start_configurations.md)
-→ Common pre-built profiles: Fast, Balanced, Detailed, Secure
-
----
-
-## Key Takeaways
-
-✅ **Flexible** — Almost everything can be customized
-
-✅ **Safe** — Multiple safeguards prevent breaking changes
-
-✅ **Documented** — Each setting has clear explanations
-
-✅ **Reversible** — Changes can usually be rolled back
-
-✅ **Effective** — Right settings dramatically improve results
-
-✅ **Organized** — Settings grouped by purpose and role
+- **Don't know which env var does what?** → [Environment Variables Reference](environment_variables.md)
+- **Search results are off?** → [Retrieval & Search Tuning](retrieval_tuning.md)
+- **Want to change how the agent speaks or behaves?** → [Agent Prompt Customization](prompt_customization.md)
+- **Adding or changing a document template?** → [Template Configuration](template_configuration.md)

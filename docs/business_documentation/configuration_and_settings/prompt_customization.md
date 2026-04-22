@@ -1,601 +1,339 @@
-# Prompt Customization: Fine-Tuning AI Responses
+# Agent Prompt Customization
 
-This guide explains how to customize the instructions the AI follows, to make responses better suited to your business needs.
+How to change what the AI agent says and how it behaves. Every prompt documented here exists in the actual codebase — file paths and line numbers are included.
 
----
-
-## What is a Prompt?
-
-A **prompt** is an instruction you give to the AI. Think of it like directions to an employee.
-
-### Analogy
-
-```
-Employee Instructions               AI Prompt
-─────────────────────              ──────────
-"Be professional and concise"  →   Similar instruction in text
-"Focus on risk factors"        →   Tell AI what to emphasize
-"Use business terminology"     →   Specify language style
-"Cite your sources"            →   Require citations
-```
+> **Important**: Prompts are **Python strings in source files**, not config files. Editing them requires editing Python and restarting the backend.
 
 ---
 
-## Prompt Locations in Sikich
+## Where Prompts Live
 
-### Where Prompts Are Stored
+All agent-facing prompts are in two locations:
 
-```
-Project Structure:
+### Main agent prompts
+**File**: `core/agent/prompts.py`
 
-core/agent/
-├── prompts.py                    ← Main AI prompts
-│   ├── AGENT_SYSTEM_PROMPT      (Controls agent behavior)
-│   ├── EXTRACTION_PROMPT         (Entity extraction instructions)
-│   └── SUMMARIZATION_PROMPT      (Summary generation instructions)
-│
-├── tools.py
-│   ├── extract_sow_variables    (Custom extraction prompts)
-│   ├── search_documents         (Search behavior)
-│   └── Other tool instructions
-│
-└── agent_executor.py
-    └── Agent behavior rules
-```
+| Constant | Lines | Purpose |
+|---|---|---|
+| `PROMPT_BASE` | 61–149 | Core assistant identity, conversation rules, planning, formatting |
+| `PROMPT_SEARCH` | 156–213 | Search strategy — coverage queries, "list all" rules, retry logic |
+| `PROMPT_COMPARE` | 216–230 | How to approach multi-document comparisons |
+| `PROMPT_SUMMARY` | 233–248 | When to use precomputed vs. fresh summaries |
+| `PROMPT_GENERATE` | 251–310 | Document generation workflow (SOW-style docs) |
+| `PROMPT_GRAPH` | 313–346 | When and how to use the knowledge graph |
+| `PROMPT_COLLECTION` | 349–353 | Collection-level analysis patterns |
+| `_TOOL_DESCRIPTIONS` | 10–54 | One-line description of each of the 14 agent tools |
+| `ANONYMIZED_MODE_RULES` | 440–485 | How the agent behaves in anonymized mode |
+| `AGENT_SYSTEM_PROMPT_CONCISE` | 489–527 | Shorter alternative prompt (not active by default) |
+
+### Specialized (non-agent) prompts
+These control pipeline steps, not the agent:
+
+| File | Purpose |
+|---|---|
+| `core/retrieval/query_rewriter.py` | Prompt that generates 3 query variants |
+| `core/retrieval/reranker.py` | Prompt that scores candidate chunks for relevance |
+| `core/processing/graph_extractor.py` | Prompt that extracts entities and relationships for the knowledge graph |
+| `core/document_generation/template_analyzer.py` | Prompt that analyzes a DOCX to find variable placeholders |
+| `core/document_generation/variable_collector.py` | Prompt that extracts variable values from a reference document |
 
 ---
 
-## System Prompt: Overall AI Behavior
+## How the Agent Prompt Is Assembled
 
-### What is the System Prompt?
+At runtime, the agent prompt is **dynamically built** based on the query type. This is different from a single static prompt.
 
-The **system prompt** controls how the AI behaves overall. It sets the "persona" and rules for all interactions.
-
-#### Location
-```
-File: core/agent/prompts.py
-Section: AGENT_SYSTEM_PROMPT
-```
-
-#### Current Structure
-
-```
-┌─ Role Definition
-│  └─ "You are an expert assistant..."
-│
-├─ Knowledge Scope
-│  └─ "Use only information from documents..."
-│
-├─ Tone & Style
-│  └─ "Be professional, concise, clear..."
-│
-├─ Behavior Rules
-│  └─ "Always cite sources..."
-│
-└─ Output Format
-   └─ "Organize by importance..."
+```mermaid
+flowchart TD
+    A["User query arrives"] --> B["query_classifier.py<br/>detects query category"]
+    B --> C["build_prompt(categories, tool_names)"]
+    C --> D["PROMPT_BASE<br/>(always included)"]
+    D --> E{"Category matches?"}
+    E -->|"search"| F["Append PROMPT_SEARCH"]
+    E -->|"compare"| G["Append PROMPT_COMPARE"]
+    E -->|"summary"| H["Append PROMPT_SUMMARY"]
+    E -->|"generate"| I["Append PROMPT_GENERATE"]
+    E -->|"graph"| J["Append PROMPT_GRAPH"]
+    E -->|"collection"| K["Append PROMPT_COLLECTION"]
+    F --> L["Final prompt sent to LLM"]
+    G --> L
+    H --> L
+    I --> L
+    J --> L
+    K --> L
 ```
 
-### Example: Changing the System Prompt
+The logic lives in `build_prompt()` at `prompts.py:374–407`.
 
-#### Before (Current)
-```
-AGENT_SYSTEM_PROMPT = """
-You are an expert business assistant. Your role is to help 
-users understand their documents and extract insights. Be concise
-but complete. Always cite your sources. Explain in business terms,
-avoiding technical jargon.
-"""
-```
+The default full prompt (all sections) is pre-built as `AGENT_SYSTEM_PROMPT` at line 433.
 
-#### After (More Detailed)
-```
-AGENT_SYSTEM_PROMPT = """
-You are a senior business consultant with deep domain expertise.
-Your role is to provide comprehensive, strategic insights from
-documents. Provide detailed explanations with multiple perspectives.
-Always cite your sources with exact locations. Use professional
-business terminology. When uncertain, say so explicitly.
-"""
-```
+---
 
-#### Impact
+## How to Edit a Prompt (Step-by-Step)
 
-```
-User asks: "What are the project risks?"
+### 1. Identify which section to edit
 
-With original prompt:
-→ Brief list of top risks
-→ 2-3 sentences each
-→ Quick to read
+Match the behavior you want to change with the table above. Some examples:
 
-With new prompt:
-→ Detailed risk analysis
-→ 5-10 sentences each
-→ More comprehensive
-→ Takes longer to read
+| I want to change... | Edit this section |
+|---|---|
+| Agent's tone and base persona | `PROMPT_BASE` |
+| How agent searches for "list all" queries | `PROMPT_SEARCH` |
+| Document generation workflow steps | `PROMPT_GENERATE` |
+| When agent uses knowledge graph vs. search | `PROMPT_GRAPH` |
+| What agent says in anonymized mode | `ANONYMIZED_MODE_RULES` |
+| What a tool does (agent's understanding) | `_TOOL_DESCRIPTIONS` dict |
+
+### 2. Open the file and edit the string
+
+Example: editing `PROMPT_BASE` to make the tone more formal.
+
+```python
+# core/agent/prompts.py, line 61
+
+PROMPT_BASE = """You are a document research assistant for consulting teams.
+...
 ```
 
-### How to Change the System Prompt
+Change to:
 
-#### Step 1: Access the File
+```python
+PROMPT_BASE = """You are a senior research advisor for a professional
+services firm. Maintain a formal, precise tone at all times.
+...
+```
+
+### 3. Save and restart the backend
+
 ```bash
-# Location: core/agent/prompts.py
-# Requires: Text editor, administrator access
+# Kill running uvicorn, then:
+uvicorn api.main:app --reload
 ```
 
-#### Step 2: Find AGENT_SYSTEM_PROMPT
-```python
-AGENT_SYSTEM_PROMPT = """
-[Long instruction text here]
-"""
-```
+The `--reload` flag picks up Python file changes, but agent state held in `core/orchestrator.py` may still need a full restart.
 
-#### Step 3: Edit the Text
-```python
-# Keep the triple quotes """
-# Edit the content between them
-# Save the file
-```
+### 4. Test
 
-#### Step 4: Restart the Service
-```bash
-# Service needs restart to use new prompt
-# Changes effective immediately after restart
-```
+Ask a question that exercises the changed section. Compare against the behavior before.
 
-#### Step 5: Test
-```
-Ask sample questions
-Compare old vs. new responses
-Verify impact matches intent
-```
+### 5. Commit (or revert)
+
+If the behavior is correct, commit the change. If it's worse, revert with `git checkout core/agent/prompts.py`.
 
 ---
 
-## Customization Examples
+## Section-by-Section Reference
 
-### Example 1: Formal vs. Casual Tone
+### `PROMPT_BASE` (core behavior)
 
-#### Objective
-Change from casual to very formal tone for legal documents.
+What's defined here:
+- Agent identity: "document research assistant for consulting teams"
+- Conversation context rules (maintaining context across turns)
+- Agentic planning rules ("state a brief plan...")
+- Multi-question structuring (use `##` headers)
+- Knowledge source policy (documents first, never blend silently)
+- Formatting guidelines (headers, bullets, citations)
+- Response guidelines (precision, citation, extract-don't-link)
 
-#### Current
-```
-"Help the user find answers to their questions about documents"
-```
-
-#### New
-```
-"Provide formal, precise analyses of legal documentation in 
-accordance with industry standards. Maintain professional tone
-throughout all interactions."
-```
-
-#### Effect
-
-```
-User: "What's the payment terms?"
-
-Casual: "The contract says payment is due in 30 days."
-Formal: "According to Section 3.2 of the Agreement, 
-         the obligated party shall remit payment 
-         within thirty (30) days of invoice receipt."
-```
-
-### Example 2: Brief vs. Comprehensive
-
-#### Objective
-Change from concise to comprehensive answers for internal documentation.
-
-#### Current
-```
-"Be concise but complete"
-```
-
-#### New
-```
-"Provide comprehensive, multi-layered analysis. Include context,
-examples, related information, and implications. Err on the side
-of providing more detail rather than less."
-```
-
-#### Effect
-
-```
-User: "Summarize the project budget"
-
-Concise: "Budget is $500K for 12 months"
-Comprehensive: "The project budget of $500,000 spans 
-               12 months, allocated as follows:
-               - Personnel: $300K (60%)
-               - Tools/Software: $100K (20%)
-               - Infrastructure: $75K (15%)
-               - Contingency: $25K (5%)
-               This represents a 20% increase from 
-               initial estimate due to scope expansion..."
-```
-
-### Example 3: Technical vs. Business Language
-
-#### Objective
-Use more technical language for engineering documents.
-
-#### Current
-```
-"Explain in business terms, avoiding technical jargon"
-```
-
-#### New
-```
-"Use technical terminology appropriate for software engineers.
-Include architecture patterns, system design details, and
-technical rationale. Assume audience with strong technical background."
-```
-
-#### Effect
-
-```
-User: "What's the system architecture?"
-
-Business: "The system is built on cloud platforms with multiple
-          connected services"
-Technical: "Microservices architecture deployed on Azure using
-           containerized deployments (AKS) with API gateway
-           routing, event-driven communication via Service Bus,
-           and distributed caching via Redis"
-```
+**Common edits**:
+- Change tone ("formal advisor" vs. "helpful assistant")
+- Change citation style (e.g., include page numbers always)
+- Add or remove the "Plan:" requirement
+- Change how the agent handles "not found" cases
 
 ---
 
-## Specialized Prompts
+### `PROMPT_SEARCH` (search strategy)
 
-### Extraction Prompts
+What's defined here:
+- Coverage query rules: search 2–3 times with different angles, use `exhaustive=True`
+- "Always search broad first" — no `doc_category` filter on first search
+- Retry logic: broaden query on failure, try at least 2–3 variations
+- Ranking/comparison query handling (top N, highest X)
+- Rules for when to use `doc_category` filter
 
-**What they do**: Tell the AI how to extract specific information from documents.
-
-#### Location
-```
-File: core/agent/prompts.py
-Section: Various extraction prompts
-```
-
-#### Common Extraction Types
-
-```
-Extraction Type           Prompt Controls
-─────────────────────     ────────────────────────────────
-Summarization             How long, what to emphasize
-Entity Extraction         What entities to find
-Financial Extraction      What financial terms matter
-Risk Extraction           How to identify risks
-Timeline Extraction       How to recognize dates/events
-```
-
-#### Example: Customizing Entity Extraction
-
-##### Current
-```python
-"""
-Extract the following entities from the document:
-- People (names)
-- Organizations (companies)
-- Locations (places)
-- Dates (time references)
-"""
-```
-
-##### Custom (Add More Entity Types)
-```python
-"""
-Extract the following entities from the document:
-- People (names and titles)
-- Organizations (companies and departments)
-- Locations (cities and regions)
-- Dates (specific and relative)
-- Financial Terms (budget amounts, payment terms)
-- Technology (tools, platforms, frameworks)
-- Risks (potential problems)
-"""
-```
-
-##### Effect
-- Extracts more types of information
-- More comprehensive entity database
-- Better for advanced search and analysis
+**Common edits**:
+- Change the minimum number of retry searches (currently 2–3)
+- Adjust when `exhaustive=True` is required
+- Add rules for domain-specific search patterns (e.g., always search by client name first)
 
 ---
 
-## Tool-Specific Prompts
+### `PROMPT_GENERATE` (document generation workflow)
 
-### Focus Area Prompts
+What's defined here:
+- The 9-step document generation workflow (search → extract structure → extract vars → generate)
+- "Like X" / "similar to X" detection rules
+- Conversational requirement gathering
+- Rules for financial terms extraction with `focus_area`
 
-**What they do**: Tell the AI how to focus on specific aspects when extracting variables.
+**Common edits**:
+- Add new template types (e.g., proposals, MSAs) with specific workflows
+- Change which fields are always required vs. optional
+- Adjust how the agent presents extracted variables to the user
+- Add custom business rules (e.g., "always validate effective_date is not in the past")
 
-#### Example: Custom Focus Areas
+---
 
-##### Add Financial Focus
+### `PROMPT_GRAPH` (knowledge graph usage)
+
+What's defined here:
+- When to use `run_graph_query` vs. `search_documents`
+- Common Gremlin query patterns (list clients, documents for client, technologies)
+- Graph + vector combination patterns
+- When to prefer `get_client_overview` / `find_similar_projects` over raw Gremlin
+
+**Only relevant if** `graph_enabled` is true (requires `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY` in `.env`).
+
+**Common edits**:
+- Add new Gremlin query examples for your specific graph structure
+- Adjust when the agent should try graph first vs. vector first
+- Document new edge or vertex types if you've extended the graph schema
+
+---
+
+### `_TOOL_DESCRIPTIONS` (tool capabilities section)
+
+What's defined here:
+- A dictionary mapping tool function name to a one-line description
+
 ```python
-FOCUS_AREA_PROMPTS = {
-    "billing and scope": "Extract payment terms, rates, and deliverables",
-    "project summary": "Extract goals, timeline, and team",
-    "financial terms": "Extract budget, costs, payment schedule",
-    "custom_risk_analysis": "Extract risks and mitigation strategies"  # NEW
+_TOOL_DESCRIPTIONS = {
+    "search_documents": "Search for specific information across all documents...",
+    "list_files": "View all available documents and filter by tags",
+    ...
 }
 ```
 
-##### Usage
-```
-API Call: extract_sow_variables with focus_area="custom_risk_analysis"
-Result: Extracts risk-related variables specifically
-```
+These are substituted into the "Your Capabilities" section of `PROMPT_BASE` at prompt build time.
+
+**Common edits**:
+- Refine descriptions when the agent is misusing a tool
+- Add a description for a new tool you've added to `ALL_TOOLS` in `core/agent/tools.py`
+- Tighten language to discourage over-use of slow tools (e.g., `summarize_document`)
 
 ---
 
-## Agent Behavior Customization
+### `ANONYMIZED_MODE_RULES` (anonymized-mode behavior)
 
-### Decision-Making Instructions
+What's defined here:
+- How the agent speaks when `anonymized_only=true` is passed in the query
+- "Speak as Sikich sharing expertise" framing
+- Rules about never naming clients, never mentioning placeholder IDs
+- How to handle "what client" questions
 
-The agent follows rules about how to answer:
+**Appended to the prompt** when anonymized mode is active (controlled at query time, not via env).
 
-#### Current Rules
-```
-├─ Try to cite sources
-├─ Don't make up information
-├─ Ask for clarification if needed
-├─ Use available tools appropriately
-└─ Keep responses concise
-```
-
-#### Custom Rules
-```
-# Example: More aggressive search
-├─ Search exhaustively for answers
-├─ Try multiple query formulations
-├─ Search all document types
-├─ Provide confidence scores
-└─ Suggest related documents
-```
-
-### How to Modify Agent Behavior
-
-#### Location
-```
-File: core/agent/prompts.py
-Section: Agent decision rules or
-File: core/agent/agent_executor.py
-Section: Agent configuration
-```
-
-#### Example: Force Exhaustive Search
-
-##### Current
-```python
-# Default search behavior
-search_documents(query, k=5)  # Get top 5 results
-```
-
-##### Custom
-```python
-# More thorough search
-search_documents(query, k=20, exhaustive=True)  # Get top 20, thorough
-```
-
-##### Effect
-```
-- More comprehensive results
-- Takes longer (5-10 seconds vs. 1-2 seconds)
-- Better for important decisions
-- Higher cost (more API calls)
-```
+**Common edits**:
+- Change the framing (e.g., "Sikich" → "our firm")
+- Adjust what the agent says when asked about a specific client
+- Add rules for domain-specific redaction (e.g., never mention dollar amounts)
 
 ---
 
-## Prompt Engineering Best Practices
+### `AGENT_SYSTEM_PROMPT_CONCISE` (shorter alternative)
 
-### ✅ DO's
+**Not active by default.** A shorter prompt intended for cost-sensitive scenarios. To use it, you'd need to edit `core/agent/agent_executor.py` to reference this constant instead of `AGENT_SYSTEM_PROMPT`.
 
-| Practice | Benefit | Example |
-|----------|---------|---------|
-| **Be specific** | AI understands better | "Extract 3-5 key risks" not "Find risks" |
-| **Set constraints** | Controls output | "Limit to 100 words" |
-| **Show examples** | AI copies the style | "Like this: [example]" |
-| **Use context** | Better responses | "For a financial audience:" |
-| **Be clear** | Less ambiguity | "Always cite page number" |
+**Common reason to edit**: if you want to build a "light mode" agent for simple internal use and reduce token costs.
 
-### ❌ DON'Ts
+---
 
-| Mistake | Problem | Solution |
-|--------|---------|----------|
-| **Vague instructions** | Unpredictable output | Be specific and detailed |
-| **Conflicting rules** | AI confused | Prioritize clearly |
-| **Overly complex prompts** | Hard to change | Keep structured and simple |
-| **No examples** | Wrong interpretation | Provide before/after examples |
-| **Forgotten negatives** | Wrong behavior | Explicitly say what NOT to do |
+## Editing Specialized Prompts
+
+### Query rewriter prompt
+**File**: `core/retrieval/query_rewriter.py`
+
+Controls what the 3 query variants look like. Currently asks the LLM to produce semantically similar rephrasings.
+
+**Common edit**: adjust to produce more aggressive variations (e.g., include synonyms) or more conservative ones (e.g., stay closer to the original wording).
+
+Note: the count `n_variants = 3` is hardcoded. Changing it requires a code edit.
+
+### Reranker prompt
+**File**: `core/retrieval/reranker.py`
+
+Controls how the LLM reranker (used when Cohere isn't configured) scores chunks against a query. Returns JSON array of top-k indices.
+
+**Common edit**: adjust the scoring criteria (e.g., weight more toward recency, prefer chunks with structured content).
+
+### Graph extraction prompt
+**File**: `core/processing/graph_extractor.py`
+
+Controls what entity types and relationship types are extracted from chunks and written to the knowledge graph.
+
+**Common edits**:
+- Add new entity types (e.g., `Regulation`, `Framework`)
+- Add new relationship types
+- Tune how aggressively the LLM should extract (more entities vs. stricter matches)
+
+Affects all future uploads and reprocessing. Existing graph data is not auto-updated.
+
+### Template variable extraction prompts
+**Files**: `core/document_generation/template_analyzer.py` and `variable_collector.py`
+
+- `template_analyzer.py` analyzes a DOCX to find placeholder variables
+- `variable_collector.py` extracts variable values from a reference document
+
+**Common edits**:
+- Refine what counts as a "required" vs. "optional" variable
+- Adjust how dates, currency, and arrays are formatted
+- Tune the extraction prompt for domain-specific variables (e.g., always extract billing rates as decimals)
 
 ---
 
 ## Testing Prompt Changes
 
-### Before-and-After Testing
+There's no automated prompt test suite. The workflow is manual:
 
-#### Step 1: Document Current Behavior
-```
-Original Prompt: [current text]
-Test Question: "What are the project risks?"
-Current Response: [record response]
-Characteristics: [note tone, length, detail]
-```
-
-#### Step 2: Make Change
-```
-Modified Prompt: [new text]
-Change Type: [tone/detail/focus]
-Expected Impact: [what should improve]
+```mermaid
+flowchart LR
+    A["Save prompt change"] --> B["Restart backend"]
+    B --> C["Pick 3–5 test queries<br/>that exercise the change"]
+    C --> D["Run each, capture output"]
+    D --> E["Compare: tone, format,<br/>tool usage, accuracy"]
+    E --> F{"Better?"}
+    F -->|"Yes"| G["Commit"]
+    F -->|"No"| H["Revert and iterate"]
 ```
 
-#### Step 3: Test Identical Questions
-```
-Same Test Question: "What are the project risks?"
-New Response: [record response]
-Characteristics: [note tone, length, detail]
-Comparison: [better/worse/same]
-```
-
-#### Step 4: Document Findings
-```
-Result: ✓ Improvement / ✗ Regression / → No change
-Impact: [specific observations]
-Keep Change: [yes/no/maybe]
-Next Steps: [adjust further/revert/deploy]
-```
-
-### A/B Testing (Advanced)
-
-```
-For significant changes:
-
-Group A: Users with old prompt
-Group B: Users with new prompt
-
-Track:
-├─ User satisfaction scores
-├─ Time to answer
-├─ Follow-up questions
-├─ Error rates
-└─ Cost impact
-
-Decide: Keep new or revert based on metrics
-```
+**Tip**: Before editing, run your test queries and save the outputs. This gives you a baseline to compare against.
 
 ---
 
-## Common Prompt Customizations
+## Common Mistakes
 
-### By Business Need
-
-```
-We want better compliance documentation
-→ Add: "Always reference regulations explicitly"
-→ Add: "Cite legal sources and precedents"
-
-We want more creative solutions
-→ Change: Temperature from 0.5 to 0.8
-→ Add: "Suggest innovative approaches"
-
-We want faster answers
-→ Change: "Keep to 100 words maximum"
-→ Add: "Prioritize speed over detail"
-
-We want deeper analysis
-→ Add: "Provide multiple perspectives"
-→ Add: "Include counterarguments"
-→ Increase: Max tokens to 4000
-```
+| Mistake | Symptom | Fix |
+|---|---|---|
+| **Broke Python string syntax** | Backend won't start | Check triple quotes and escape sequences |
+| **Prompt contradicts another section** | Agent behaves inconsistently | Search all prompts for conflicting instructions |
+| **Made prompt too long** | Higher latency and cost per query | Keep additions focused; split into new category if large |
+| **Changed tool description so agent stops calling it** | Features silently stop working | Test every tool after editing `_TOOL_DESCRIPTIONS` |
+| **Forgot to restart** | No change in behavior | Restart backend (Python reads the file once at import) |
+| **Edited while agent is mid-query** | Partial behavior change | Stop backend, edit, restart |
 
 ---
 
-## Prompt Versioning & Rollback
+## What Is NOT Tunable Via Prompts
 
-### Keeping Track of Changes
+The following are **code**, not prompts, and can't be changed by editing prompt strings:
 
-```
-Date         Change                      Status      Who
-────         ──────────                  ──────      ───
-2024-04-15   Original prompt             Active      System
-2024-04-20   Made more formal            Tested      Alice
-2024-04-25   Added financial focus       Active      Bob
-2024-05-01   Increased detail level      Reverted    Alice
-```
-
-### Rolling Back a Bad Prompt
-
-```
-If new prompt causes problems:
-
-1. Identify the issue
-2. Keep old prompt backed up
-3. Switch back to old prompt
-4. Restart service
-5. Verify fix
-6. Debug the new prompt
-7. Re-test before redeploying
-```
-
-### Version Control
-
-```
-Recommended practice:
-
-Before changing: Save current prompt to file
-Format: AGENT_SYSTEM_PROMPT_backup_YYYYMMDD.txt
-Keep: Last 5 versions
-Use: For quick rollback if needed
-```
+- Which tools are available (defined in `core/agent/tools.py:ALL_TOOLS`)
+- Max tool calls per query (set by `MAX_TOOL_CALLS` env var)
+- LLM temperature (set by `LLM_TEMPERATURE` env var)
+- Which LLM is used for the agent (set by `AZURE_OPENAI_CHAT_DEPLOYMENT_SMART`)
+- Agent state machine loop (in `core/agent/agent_executor.py`)
+- Query classification logic (in `core/agent/query_classifier.py`)
 
 ---
 
-## Advanced: Structured Prompting
+## Rollback
 
-### Template-Based Prompts
+Because prompts are tracked in git, revert with:
 
-Instead of free-form instructions, use structured templates:
-
-```
-[Task Definition]
-You are tasked with: [specific action]
-
-[Context]
-The user is: [who is asking]
-The document type is: [what kind of document]
-The use case is: [why this matters]
-
-[Instructions]
-1. [First step]
-2. [Second step]
-3. [Third step]
-
-[Output Format]
-Provide results as: [format specification]
-
-[Constraints]
-- [Constraint 1]
-- [Constraint 2]
-- [Constraint 3]
+```bash
+git diff core/agent/prompts.py        # see what changed
+git checkout core/agent/prompts.py    # revert to last committed version
 ```
 
-### Benefits
-- ✓ Clearer structure
-- ✓ Easier to modify
-- ✓ More consistent output
-- ✓ Better for team collaboration
-
----
-
-## Prompt Engineering Resources
-
-### When to Get Help
-
-| Situation | Recommendation |
-|-----------|-----------------|
-| **Want better tone** | Start with examples in this guide |
-| **Need technical help** | Contact your AI engineering team |
-| **Want to experiment** | Try A/B testing with small group |
-| **Need validation** | Get business stakeholder feedback |
-| **Complex customization** | Consult with prompt engineering team |
-
----
-
-## Key Takeaways
-
-✅ **Powerful** — Small changes have big impacts
-
-✅ **Flexible** — Can customize for any need
-
-✅ **Safe** — Can rollback if needed
-
-✅ **Testable** — Easy to A/B test changes
-
-✅ **Documented** — Keep records of changes
-
-✅ **Iterative** — Refine over time based on results
+Then restart the backend.

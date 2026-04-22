@@ -82,17 +82,19 @@ Explanations of core concepts and underlying principles.
 ---
 
 ## ⚙️ Configuration & Settings
-**How to customize the system for your needs.**
+**How to customize the system — every setting listed here maps to real code.**
 
 Complete guide: [Configuration & Settings Hub](configuration_and_settings/README.md)
 
 Key topics:
-- [AI Model Settings](configuration_and_settings/ai_model_settings.md) — Choose model, adjust behavior
-- [Prompt Customization](configuration_and_settings/prompt_customization.md) — Fine-tune AI responses
-- [Search Settings](configuration_and_settings/search_settings.md) — Optimize search quality
-- [System Configuration](configuration_and_settings/system_configuration.md) — Performance and infrastructure
-- [Template Settings](configuration_and_settings/template_settings.md) — Custom document generation
-- [Administrator Settings](configuration_and_settings/administrator_settings.md) — Permissions and policies
+- [Environment Variables Reference](configuration_and_settings/environment_variables.md) — Every `.env` variable, defaults, and what it controls
+- [Retrieval & Search Tuning](configuration_and_settings/retrieval_tuning.md) — The five `RETRIEVAL_*` variables
+- [Agent Prompt Customization](configuration_and_settings/prompt_customization.md) — How to edit prompts in `core/agent/prompts.py`
+- [Anonymization Configuration](configuration_and_settings/anonymization_configuration.md) — Anonymization env vars + name tables
+- [Enrichment Text Limits](configuration_and_settings/enrichment_limits.md) — Summary and entity extraction character limits
+- [Optional Services](configuration_and_settings/optional_services.md) — Graph DB, Cohere, Document Intelligence
+- [Logging & Observability](configuration_and_settings/logging_and_observability.md) — Log level, agent trace level
+- [Template Configuration](configuration_and_settings/template_configuration.md) — Document generation templates
 
 ---
 
@@ -127,8 +129,9 @@ Descriptions of specific features and capabilities.
 | Generate documents | [Document Generation](processes/document_generation.md) |
 | Understand the system | [Backend Operations](backend_operations/README.md) |
 | Change settings | [Configuration Guide](configuration_and_settings/README.md) |
-| Improve AI responses | [Prompt Customization](configuration_and_settings/prompt_customization.md) |
-| Optimize search | [Search Settings](configuration_and_settings/search_settings.md) |
+| Improve AI responses | [Agent Prompt Customization](configuration_and_settings/prompt_customization.md) |
+| Tune search behavior | [Retrieval & Search Tuning](configuration_and_settings/retrieval_tuning.md) |
+| Find every env var | [Environment Variables Reference](configuration_and_settings/environment_variables.md) |
 
 ---
 
