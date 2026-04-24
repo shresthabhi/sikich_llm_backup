@@ -63,7 +63,13 @@ Actions:
 - set_table_data: {"action": "set_table_data", "shape_name": "<shape_name>", "rows": [["H1","H2"],["D1","D2"]]}
 - set_group_items: {"action": "set_group_items", "shape_name": "<group name>", "items": ["...", "..."]}
 - replace_nested_text: {"action": "replace_nested_text", "shape_path": "Group > Child > TextBox", "new_text": "..."}
-- draw_timeline: Use when data has phases/milestones across time periods. {"action": "draw_timeline", "shape_name": "any", "title": "Project Timeline", "columns": ["Month 1","Month 2","Month 3"], "items": [{"label": "Phase 1", "sublabel": "Planning", "start": 0, "end": 1, "color_index": 0}]}
+- draw_timeline: Use when data has phases/milestones across time periods. {"action": "draw_timeline", "shape_name": "any", "title": "Project Timeline", "columns": ["Week 1-2","Week 3-8","Week 9-12","Week 13-14","Week 15-16"], "items": [{"label": "Phase", "sublabel": "short desc", "column": "Week 9-12", "color_index": 0}]}
+  For each item, prefer ONE of these ways to place it on the columns (pick the most accurate for the data):
+    a) "column": exact column label this phase occupies (single column)
+    b) "columns": list of exact column labels when a phase spans multiple columns, e.g. ["Week 13-14","Week 15-16"]
+    c) "start_week"+"end_week": raw numeric week range (integers) — use when columns represent weeks; the engine maps them to the right column(s)
+    d) "start"+"end": 0-based column indices (only when you can count indices reliably; prefer (a)/(b)/(c))
+  Rule: never duplicate a column range across two phases. Every phase must map to at least one column.
 - draw_process_flow: Use when data has sequential steps/phases. {"action": "draw_process_flow", "shape_name": "any", "title": "Implementation Process", "steps": [{"number": "01", "title": "Plan", "description": "Define scope"}]}
 
 Respond with valid JSON only:

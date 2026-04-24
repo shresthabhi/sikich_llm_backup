@@ -1,9 +1,14 @@
 """Build visual charts (timeline/gantt, process flow) on PPTX slides using shapes."""
 
+import logging
+import re
+
 from pptx.util import Inches, Pt, Emu
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.shapes import MSO_SHAPE
+
+logger = logging.getLogger(__name__)
 
 FONT = "Calibri"
 
@@ -65,6 +70,118 @@ def _add_rounded_rect(slide, left, top, width, height, fill_color, name="Bar"):
     return shape
 
 
+_RANGE_RE = re.compile(r"(\d+)\s*(?:-|–|—|to|through|thru)\s*(\d+)", re.IGNORECASE)
+_SINGLE_NUM_RE = re.compile(r"\d+")
+
+
+def _parse_range(text) -> tuple[int, int] | None:
+    """Extract a (low, high) numeric range from a label like 'Week 1-2' / 'Month 3' / '1 to 5'.
+
+    Returns None if no number is found. A single number becomes (n, n).
+    """
+    if text is None:
+        return None
+    s = str(text)
+    m = _RANGE_RE.search(s)
+    if m:
+        lo, hi = int(m.group(1)), int(m.group(2))
+        return (lo, hi) if lo <= hi else (hi, lo)
+    m2 = _SINGLE_NUM_RE.search(s)
+    if m2:
+        n = int(m2.group(0))
+        return (n, n)
+    return None
+
+
+def _map_item_to_columns(item: dict, columns: list, col_ranges: list) -> tuple[int, int] | None:
+    """Resolve an item's (start, end) column indices from any of the input
+    formats the LLM might use.
+
+    Priority (first match wins):
+      1. `columns: ["Week 9-12", ...]` — list of column labels it spans
+      2. `column: "Week 9-12"` — single column label
+      3. `start_week` + `end_week` — raw numeric week range
+      4. Parse `label_range` / `bar_text` / `sublabel` for a numeric range
+      5. `start` + `end` integers (kept for backward compatibility)
+
+    Returns a pair (start_idx, end_idx) where end is exclusive, or None if
+    nothing resolves.
+    """
+    num_cols = len(columns)
+
+    def _lookup_label(label: str) -> int | None:
+        if not label:
+            return None
+        for i, col in enumerate(columns):
+            if str(col).strip().lower() == str(label).strip().lower():
+                return i
+        return None
+
+    def _range_from_numeric(lo: int, hi: int) -> tuple[int, int] | None:
+        start_idx = None
+        end_idx = None
+        for i, rng in enumerate(col_ranges):
+            if rng is None:
+                continue
+            clo, chi = rng
+            if clo <= lo <= chi and start_idx is None:
+                start_idx = i
+            if clo <= hi <= chi:
+                end_idx = i + 1  # exclusive
+        if start_idx is None or end_idx is None:
+            return None
+        if end_idx <= start_idx:
+            return (start_idx, start_idx + 1)
+        return (start_idx, end_idx)
+
+    # 1. List of column labels
+    spans = item.get("columns")
+    if isinstance(spans, list) and spans:
+        indices = [_lookup_label(s) for s in spans]
+        indices = [i for i in indices if i is not None]
+        if indices:
+            return (min(indices), max(indices) + 1)
+
+    # 2. Single column label
+    col_label = item.get("column")
+    if col_label:
+        i = _lookup_label(col_label)
+        if i is not None:
+            return (i, i + 1)
+
+    # 3. start_week / end_week numeric
+    sw = item.get("start_week")
+    ew = item.get("end_week")
+    try:
+        if sw is not None and ew is None:
+            ew = sw
+        if ew is not None and sw is None:
+            sw = ew
+        if sw is not None and ew is not None:
+            mapped = _range_from_numeric(int(sw), int(ew))
+            if mapped is not None:
+                return mapped
+    except (TypeError, ValueError):
+        pass
+
+    # 4. Parse a range out of label_range / bar_text / sublabel
+    for field in ("label_range", "bar_text", "sublabel"):
+        rng = _parse_range(item.get(field))
+        if rng is not None:
+            mapped = _range_from_numeric(*rng)
+            if mapped is not None:
+                return mapped
+
+    # 5. Explicit integer indices (backward compat)
+    s = item.get("start")
+    e = item.get("end")
+    if isinstance(s, int) and isinstance(e, int) and 0 <= s < num_cols:
+        e_clamped = max(s + 1, min(e, num_cols))
+        return (s, e_clamped)
+
+    return None
+
+
 def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slide_height=None):
     """
     Draw a gantt/timeline chart directly on an existing slide.
@@ -72,9 +189,13 @@ def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slid
     Args:
         slide: pptx slide object
         title: chart title string
-        items: list of dicts:
-            {"label": "Phase 1", "sublabel": "Planning", "start": 0, "end": 2, "color_index": 0}
-            start/end are 0-based column indices
+        items: list of dicts. Supported shapes (first match wins):
+            {"label": "Phase 1", "column": "Week 9-12", ...}
+            {"label": "Phase 1", "columns": ["Week 9-12", "Week 13-14"], ...}
+            {"label": "Phase 1", "start_week": 9, "end_week": 12, ...}
+            {"label": "Phase 1", "label_range": "Week 9-12", ...}
+            {"label": "Phase 1", "start": 2, "end": 3, ...}  (backward compat)
+            Plus optional "sublabel", "color_index", "bar_text".
         columns: list of column header strings, e.g. ["Month 1", "Month 2", ...]
         slide_width: EMU (optional, defaults to 13.33")
         slide_height: EMU (optional, defaults to 7.5")
@@ -89,6 +210,10 @@ def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slid
 
     num_cols = len(columns)
     num_rows = len(items)
+
+    # Pre-parse each column label for an embedded numeric range so we can
+    # robustly map "Week 9-12"-style phase data to the right column.
+    col_ranges = [_parse_range(c) for c in columns]
 
     # Layout constants
     margin_left = Inches(0.5)
@@ -135,8 +260,27 @@ def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slid
         y = grid_top + header_height + i * row_height
         label = item.get("label", f"Item {i+1}")
         sublabel = item.get("sublabel", "")
-        start = item.get("start", 0)
-        end = item.get("end", start + 1)
+
+        # Resolve (start, end) from any supported input format. Falls back to a
+        # 1-column slot if nothing matches, so the chart always renders.
+        mapping = _map_item_to_columns(item, columns, col_ranges)
+        if mapping is None:
+            start_raw = item.get("start", min(i, max(0, num_cols - 1)))
+            end_raw = item.get("end", start_raw + 1)
+            try:
+                start = max(0, min(int(start_raw), num_cols - 1))
+                end = max(start + 1, min(int(end_raw), num_cols))
+            except (TypeError, ValueError):
+                start, end = i % num_cols, (i % num_cols) + 1
+            logger.warning(
+                "build_timeline_on_slide: could not map item %r to a column; "
+                "falling back to start=%d end=%d. Pass `column`/`start_week`/"
+                "`end_week`/`label_range` for reliable mapping.",
+                label, start, end,
+            )
+        else:
+            start, end = mapping
+
         color_idx = item.get("color_index", i % len(CHART_COLORS))
         bar_color = CHART_COLORS[color_idx % len(CHART_COLORS)]
 

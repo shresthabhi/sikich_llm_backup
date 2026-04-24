@@ -16,6 +16,14 @@ from ..presentation.template_detector import TemplateDetector, pptx_to_slide_ima
 from ..presentation.catalog_builder import build_catalog
 
 
+class PresentationMergeError(RuntimeError):
+    """Raised when _merge_modifications cannot resolve any affected position.
+
+    Surfaces the "apply runs but nothing changes" silent failure as a real
+    error so the UI can show it instead of briefly blinking and staying idle.
+    """
+
+
 class PresentationService(BaseService):
     """Service for template management and presentation generation."""
 
@@ -194,7 +202,8 @@ class PresentationService(BaseService):
 
         yield {"step": "validating", "message": "Checking layout...", "progress": 0.75}
 
-        PptxValidator().fix(output_path)
+        pass1, remaining = PptxValidator().fix(output_path)
+        self._log_validator_issues(pass1, remaining, deck_id)
 
         yield {"step": "rendering", "message": "Rendering previews...", "progress": 0.85}
 
@@ -375,9 +384,21 @@ class PresentationService(BaseService):
         original_contents = deck_state.get("slide_contents", {})
 
         # Merge LLM output with original state
-        new_lineup, new_contents = self._merge_modifications(
-            llm_lineup, llm_contents, original_lineup, original_contents, affected, operation
-        )
+        try:
+            new_lineup, new_contents = self._merge_modifications(
+                llm_lineup, llm_contents, original_lineup, original_contents, affected, operation
+            )
+        except PresentationMergeError as exc:
+            self.logger.error(f"modify_presentation_steps: merge failed: {exc}")
+            yield {
+                "step": "error",
+                "message": (
+                    "Could not apply the requested changes — the generated "
+                    "modifications don't line up with the target slides. "
+                    "Please rephrase the change."
+                ),
+            }
+            return
 
         if not new_lineup:
             yield {"step": "error", "message": "No slides in updated deck"}
@@ -433,9 +454,21 @@ class PresentationService(BaseService):
         )
         operation = "slide_add" if has_structural else "content_edit"
 
-        new_lineup, new_contents = self._merge_modifications(
-            llm_lineup, llm_contents, original_lineup, original_contents, affected, operation
-        )
+        try:
+            new_lineup, new_contents = self._merge_modifications(
+                llm_lineup, llm_contents, original_lineup, original_contents, affected, operation
+            )
+        except PresentationMergeError as exc:
+            self.logger.error(f"apply_pending_modifications_steps: merge failed: {exc}")
+            yield {
+                "step": "error",
+                "message": (
+                    "Could not apply the previewed changes — the generated "
+                    "modifications don't line up with the target slides. "
+                    "Please re-request the change."
+                ),
+            }
+            return
 
         # Clear pending
         deck_state.pop("pending_modifications", None)
@@ -444,37 +477,111 @@ class PresentationService(BaseService):
             deck_id, template_id, catalog, new_lineup, new_contents, deck_state, affected, "Changes applied"
         )
 
+    def _log_validator_issues(self, pass1_issues, remaining_issues, deck_id: str) -> None:
+        """Summarize PptxValidator output at INFO level.
+
+        The validator already detects out-of-bounds shapes, text overflow, table
+        cell overflow, and text-shape overlap, and auto-fixes the first three.
+        Overlap is report-only (auto_fixable=False) — it surfaces here so the
+        user can spot layout issues in the logs instead of them being silently
+        dropped by the old call site.
+        """
+        total = len(pass1_issues)
+        if not total:
+            self.logger.info(f"Validator[{deck_id}]: clean (no issues)")
+            return
+        by_type: dict[str, int] = {}
+        overlap_samples: list[str] = []
+        unfixed: list[str] = []
+        for iss in pass1_issues:
+            by_type[iss.issue_type] = by_type.get(iss.issue_type, 0) + 1
+            if iss.issue_type == "text_overlap" and len(overlap_samples) < 5:
+                overlap_samples.append(
+                    f"slide {iss.slide_index + 1} [{iss.shape_name}] {iss.description}"
+                )
+            if not iss.fix_applied and iss.auto_fixable:
+                unfixed.append(f"{iss.issue_type} on slide {iss.slide_index + 1} [{iss.shape_name}]")
+
+        self.logger.info(
+            f"Validator[{deck_id}]: {total} issue(s) detected, "
+            f"breakdown={by_type}, remaining_after_fix={len(remaining_issues)}"
+        )
+        for sample in overlap_samples:
+            self.logger.warning(f"Validator[{deck_id}] overlap: {sample}")
+        if unfixed:
+            self.logger.warning(
+                f"Validator[{deck_id}]: {len(unfixed)} auto-fixable issues had no fix applied"
+            )
+
     def _merge_modifications(self, llm_lineup, llm_contents, original_lineup, original_contents, affected, operation):
-        """Merge LLM output with original state — only use LLM data for affected positions."""
+        """Merge LLM output with original state — only use LLM data for affected positions.
+
+        Raises PresentationMergeError when `operation` is a content edit / apply
+        AND one or more affected positions have no LLM modifications after all
+        key-format fallbacks. Silently keeping the original content in that case
+        is the root cause of the "apply does nothing" bug: the PPTX rebuild
+        produces identical output but the UI still reports success.
+        """
         self.logger.info(f"Merge: operation={operation}, affected={affected}, llm_contents_keys={list(llm_contents.keys())}, llm_lineup_len={len(llm_lineup)}")
+
+        # Normalize LLM content keys once so minor format drift (int vs "3" vs
+        # "pos_3") doesn't cause a silent drop. We index by the trailing integer
+        # where possible.
+        normalized_contents: dict[str, dict] = {}
+        for raw_key, val in (llm_contents or {}).items():
+            key = str(raw_key).strip()
+            normalized_contents[key] = val
+            # Strip common prefixes so "pos_3" / "slide_3" match plain "3"
+            for prefix in ("pos_", "slide_", "index_", "p"):
+                if key.startswith(prefix):
+                    normalized_contents[key[len(prefix):]] = val
+            # If the key is a quoted integer or has whitespace, also index by the int form
+            try:
+                normalized_contents[str(int(key))] = val
+            except (TypeError, ValueError):
+                pass
+
+        def _lookup(pos) -> dict | None:
+            for candidate in (str(pos), str(int(pos)) if isinstance(pos, (int, float)) else str(pos)):
+                mods = normalized_contents.get(candidate)
+                if mods and mods.get("modifications"):
+                    return mods
+            return None
 
         if operation in ("content_edit", "bulk_edit", "apply_confirmed") and llm_lineup:
             new_lineup = list(original_lineup)
             new_contents = dict(original_contents)
+            missing_positions: list[int] = []
+            resolved_positions: list[int] = []
             for pos in affected:
                 pos_key = str(pos)
-                llm_mods = llm_contents.get(pos_key, {})
-                if llm_mods and llm_mods.get("modifications"):
-                    new_contents[pos_key] = llm_mods
-                    self.logger.info(f"Merge: position {pos} updated with {len(llm_mods['modifications'])} modifications")
+                resolved = _lookup(pos)
+                if resolved is not None:
+                    new_contents[pos_key] = resolved
+                    resolved_positions.append(pos)
+                    self.logger.info(
+                        f"Merge: position {pos} updated with {len(resolved['modifications'])} modifications"
+                    )
                 else:
-                    # Try alternate keys — LLM might have used different key format
-                    found = False
-                    for key in llm_contents:
-                        if key == pos_key or key == str(pos):
-                            mods = llm_contents[key]
-                            if mods and mods.get("modifications"):
-                                new_contents[pos_key] = mods
-                                found = True
-                                self.logger.info(f"Merge: position {pos} found under alt key '{key}'")
-                                break
-                    if not found:
-                        self.logger.warning(f"Merge: position {pos} has no LLM modifications (keys tried: {pos_key}), keeping original")
+                    missing_positions.append(pos)
+                    self.logger.warning(
+                        f"Merge: position {pos} has no LLM modifications "
+                        f"(tried keys derived from: {list(normalized_contents.keys())[:20]})"
+                    )
                 # Update lineup entry
                 for entry in llm_lineup:
                     if entry.get("pos_key") == pos_key and pos < len(new_lineup):
                         new_lineup[pos] = entry
                         break
+            if affected and not resolved_positions:
+                # Nothing landed from the LLM — escalate so the caller can
+                # surface an error instead of silently rebuilding the same deck.
+                raise PresentationMergeError(
+                    f"No LLM modifications resolved for any affected position "
+                    f"(positions: {missing_positions}). This usually means the "
+                    f"preview payload's slide keys don't match the affected "
+                    f"positions. LLM keys: {list(normalized_contents.keys())[:20]}"
+                )
         elif operation in ("slide_delete", "slide_add", "slide_reorder", "slide_duplicate", "slide_replace"):
             new_lineup = llm_lineup if llm_lineup else original_lineup
             new_contents = {}
@@ -537,7 +644,8 @@ class PresentationService(BaseService):
         engine.assemble_deck(source_path, selected_indices, content_list, output_path)
 
         yield {"step": "validating", "message": "Checking layout...", "progress": 0.65}
-        PptxValidator().fix(output_path)
+        pass1, remaining = PptxValidator().fix(output_path)
+        self._log_validator_issues(pass1, remaining, deck_id)
 
         yield {"step": "rendering", "message": "Rendering previews...", "progress": 0.75}
         preview_dir = os.path.join(temp_dir, "previews")

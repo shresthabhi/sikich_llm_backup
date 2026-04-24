@@ -22,12 +22,9 @@ export default function App() {
             <Route path="/explorer" element={<ExplorerPage />} />
             <Route path="/documents" element={<DocumentsPage />} />
             <Route path="/anonymization" element={<AnonymizationPage />} />
-<<<<<<< HEAD
             <Route path="/presentations" element={<PresentationPage />} />
-=======
             <Route path="/templates" element={<TemplatesPage />} />
             <Route path="/templates/:templateId/generate" element={<TemplateGeneratePage />} />
->>>>>>> master
             <Route path="*" element={<Navigate to="/chat" replace />} />
           </Routes>
         </main>

@@ -286,6 +286,20 @@ export default function PresentationChat({ onOpenTemplateManager }: ChatProps) {
 
     setIsGenerating(true);
     clearPendingPreview();
+
+    // Demote any prior preview card message to plain text so it stops rendering
+    // the Apply/Cancel buttons — the render branch keys off msg.type === "preview".
+    // Mirrors the pattern used in handleModify when the preview arrives.
+    {
+      const store = usePresentationStore.getState();
+      const msgs = store.messages.map((m) =>
+        m.type === "preview"
+          ? { ...m, type: "text" as const, steps: undefined }
+          : m,
+      );
+      usePresentationStore.setState({ messages: msgs });
+    }
+
     addMessage({
       role: "assistant",
       content: "Applying changes...",

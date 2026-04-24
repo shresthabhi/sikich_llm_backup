@@ -366,6 +366,33 @@ class PptxValidator:
                             ),
                         ))
 
+        # Flag entire empty trailing columns — PowerPoint may render these with
+        # the template's tableStyle highlighting, making them look like a
+        # populated "summary" column even though they're blank. LibreOffice
+        # (used for the preview thumbnail) ignores tableStyle attributes, so
+        # the preview looks fine but the downloaded PPTX doesn't match.
+        n_cols = len(table.columns)
+        for ci in range(n_cols - 1, -1, -1):  # scan from rightmost in
+            col_empty = True
+            for ri in range(len(table.rows)):
+                if table.cell(ri, ci).text_frame.text.strip():
+                    col_empty = False
+                    break
+            if not col_empty:
+                break
+            # This is a trailing empty column
+            issues.append(Issue(
+                slide_index=slide_idx, shape_name=f"{shape.name}[col={ci}]",
+                issue_type="table_empty_column",
+                severity="warning",
+                description=(
+                    f"Column {ci} of '{shape.name}' is entirely blank. "
+                    f"PowerPoint may render it with the template's tableStyle "
+                    f"highlight (different from the preview)."
+                ),
+                auto_fixable=False,
+            ))
+
         return issues
 
     def _check_and_fix_table(self, slide_idx, shape) -> list[Issue]:
