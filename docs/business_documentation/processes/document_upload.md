@@ -4,6 +4,16 @@ Upload documents so the Assistant can answer questions about them, extract insig
 
 ---
 
+## Business Value at a Glance
+- **Files become useful in under a minute.** Upload a contract during a meeting and ask questions about it before the meeting ends.
+- **No manual tagging needed.** The system reads the document, summarizes it, identifies key names and dates, and adds it to search — automatically.
+- **Even scanned documents work.** Old paper files turned into PDFs become searchable, just like Word documents.
+- **No duplicates.** The system spots when the same file is uploaded twice and stops it from cluttering the library.
+- **Bulk uploads save time.** Drop a folder of 50 files and walk away — the system handles them all.
+- **Consistent quality across users.** Every upload gets the same high-quality processing, regardless of who uploaded it.
+
+---
+
 ## Where to Upload
 
 Navigate to the **Files** page (`/files`) from the main menu.
@@ -74,7 +84,7 @@ Each file shows:
 | Icon | Meaning |
 |---|---|
 | ⟳ (blue spinner) | Currently processing |
-| ✓ (green) | Done — indexed and ready |
+| (green) | Done — indexed and ready |
 | ○ (gray) | Queued — waiting its turn |
 | – (gray) | Skipped (duplicate) |
 | ✗ (red) | Failed |
@@ -193,7 +203,7 @@ gantt
     title Upload Timeline (Typical Document)
     dateFormat HH:mm:ss
     axisFormat %S
-    
+
     Hash check      :h, 00:00:00, 1s
     Extract text    :e, after h, 4s
     Cloud storage   :s, after e, 2s
@@ -234,7 +244,7 @@ Once uploaded, files appear in the main **File Table** with:
 | **Type** | PDF / DOCX / XLSX / etc. |
 | **Category** | Auto-detected document type (SOW, MSA, etc.) shown as a colored badge |
 | **Size** | File size |
-| **Status** | ✓ Indexed / ⏳ Pending / ✗ Failed |
+| **Status** | Indexed / ⏳ Pending / ✗ Failed |
 | **Anon** | Anonymization version if this file has been anonymized |
 | **Tags** | Editable tags |
 | **Uploaded** | Upload date |

@@ -4,6 +4,16 @@ Create new documents (SOWs, proposals, and more) by filling a reusable template 
 
 ---
 
+## Business Value at a Glance
+- **Cuts SOW and proposal time from hours to minutes.** A consultant goes from "I need to write this" to "here is the draft" in under a minute.
+- **Same look and feel every time.** Every generated document follows the firm's standard format, language, and structure.
+- **Numbers are always right.** Totals, hours, and rates are calculated by the system, so there are no math mistakes.
+- **Reuse what worked before.** Past good documents become the starting point for new ones — institutional knowledge is built into every output.
+- **New hires produce firm-standard documents on day one.** No need to learn "how we write SOWs" — the template enforces it.
+- **Full audit trail.** Every generated document records the template used, who created it, and what inputs were given.
+
+---
+
 ## Where to Generate Documents
 
 Two entry points:

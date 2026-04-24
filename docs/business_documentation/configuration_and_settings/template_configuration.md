@@ -4,6 +4,20 @@ How document generation templates are structured and how to add or modify them. 
 
 ---
 
+## Business Value at a Glance
+
+| Capability | Business value |
+|---|---|
+| **Two-file template (DOCX + schema)** | Word users edit the document; engineering doesn't need to be involved in copy changes |
+| **Schema drives both form and chat flows** | One template definition powers two surfaces — no duplication |
+| **Add a template = add two files + restart** | New SOW types, proposal styles, or contracts go live without code changes |
+| **Auto-template-from-DOCX utility** | A real engagement document can be turned into a reusable template in minutes — captures institutional formatting automatically |
+| **Versioned templates** | Old generated documents stay tied to the template they used — auditable trail of "this is what we sent at the time" |
+
+Bottom line: templates are how the firm scales good document writing. Each new template is a new product capability.
+
+---
+
 ## What Exists Today
 
 ```

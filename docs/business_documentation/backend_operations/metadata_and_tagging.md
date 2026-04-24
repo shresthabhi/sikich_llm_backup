@@ -4,6 +4,22 @@ This guide explains what information the system collects about your documents an
 
 ---
 
+## Business Value at a Glance
+
+| Capability | Business value |
+|---|---|
+| **Automatic core metadata capture** (filename, size, type, uploader, timestamp) | Zero data-entry overhead per upload — the system records everything an audit needs without anyone typing |
+| **AI-generated summaries and entities** | Skim 100 documents in the time it takes to read one — analysts spot the right files before opening any |
+| **Tags (manual + AI-suggested)** | Custom organizing dimensions per team (client, project, status) — finds documents the way *your* business thinks |
+| **Bulk tagging** | Reorganize 1,000 documents in one click instead of opening each one |
+| **Custom fields** | Domain-specific categorization (matter type, fiscal period, contract status) without code changes |
+| **Tag-based search** | Combine intent (`financial` + `2024` + `ACME`) into precise filters — narrows 10,000 docs to 5 in seconds |
+| **Audit trail** | Tracks who changed what and when — supports compliance reviews and recovery from mistakes |
+
+Bottom line: metadata is the difference between "we have the document somewhere" and "here's the answer in 3 seconds."
+
+---
+
 ## What is Metadata?
 
 **Metadata** is "data about data" — information about your documents beyond the actual content.
@@ -121,7 +137,7 @@ graph LR
     C --> E["Tag Applied"]
     D --> E
     E --> F["Search by Tag"]
-    
+
     style F fill:#c8e6c9
 ```
 
@@ -133,9 +149,9 @@ For multiple documents at once:
 Select Documents → Apply Tags → All updated instantly
 
 Benefits:
-✓ Fast organization
-✓ Consistent naming
-✓ Group-level operations
+Fast organization
+Consistent naming
+Group-level operations
 ```
 
 ### Search by Tags
@@ -168,7 +184,7 @@ Document List View:
      ├─ Size: 2.3 MB
      ├─ Tags: [financial] [2024] [ACME]
      ├─ Summary: "Q1 results show..."
-     └─ Status: ✓ Processed
+     └─ Status: Processed
 
 Document Detail View:
 ────────────────────
@@ -189,23 +205,23 @@ Chunks: 47 meaningful pieces
 ```mermaid
 graph TB
     A["Search Options"]
-    
+
     A --> B["By Filename"]
     A --> C["By Tags"]
     A --> D["By Date Range"]
     A --> E["By Document Type"]
     A --> F["By Content<br/>Full-text search"]
     A --> G["By Metadata<br/>Custom fields"]
-    
+
     B --> H["Combined Results"]
     C --> H
     D --> H
     E --> H
     F --> H
     G --> H
-    
+
     H --> I["Filtered Document List"]
-    
+
     style I fill:#c8e6c9
 ```
 
@@ -272,15 +288,15 @@ Custom Fields for Financial Documents:
 sequenceDiagram
     actor User
     User->>System: Upload Document
-    
+
     activate System
     System->>Auto: Automatic Analysis
     Auto-->>System: Extract metadata automatically
     Auto-->>System: Suggest tags
-    
+
     System-->>User: Display auto-metadata & suggestions
     User->>User: Review suggestions
-    
+
     alt User approves
         User->>System: Accept suggestions
         System->>Database: Save all metadata
@@ -290,9 +306,9 @@ sequenceDiagram
     else User skips
         System->>Database: Save only automatic metadata
     end
-    
+
     deactivate System
-    
+
     System-->>User: Document ready for search
 ```
 
@@ -313,10 +329,10 @@ sequenceDiagram
 ### Metadata History
 
 The system keeps records of:
-- ✓ When metadata was created
-- ✓ When it was modified
-- ✓ Who made changes (if tracked)
-- ✓ What changed
+- When metadata was created
+- When it was modified
+- Who made changes (if tracked)
+- What changed
 
 This helps with:
 - 🔍 Audit trails
@@ -327,7 +343,7 @@ This helps with:
 
 ## Best Practices for Tagging
 
-### ✅ DO's
+### DO's
 
 | Practice | Benefit | Example |
 |----------|---------|---------|
@@ -384,16 +400,16 @@ Insight Analytics          →  Metadata patterns
 
 ## Key Takeaways
 
-✅ **Automatic capture** — Core metadata collected automatically
+**Automatic capture** — Core metadata collected automatically
 
-✅ **Smart suggestions** — AI recommends tags
+**Smart suggestions** — AI recommends tags
 
-✅ **Flexible tagging** — Create tags that make sense for you
+**Flexible tagging** — Create tags that make sense for you
 
-✅ **Powerful searching** — Find documents by content or metadata
+**Powerful searching** — Find documents by content or metadata
 
-✅ **Custom fields** — Add domain-specific metadata as needed
+**Custom fields** — Add domain-specific metadata as needed
 
-✅ **Audit trail** — Track changes over time
+**Audit trail** — Track changes over time
 
-✅ **Integration** — Metadata powers all advanced features
+**Integration** — Metadata powers all advanced features

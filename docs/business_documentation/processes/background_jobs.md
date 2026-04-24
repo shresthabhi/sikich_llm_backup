@@ -3,6 +3,13 @@
 ## TL;DR
 Background jobs in the Sikich Assistant are tasks that run behind the scenes without requiring you to wait. This allows you to initiate long-running operations, like large document uploads, anonymization, or re-enrichment, and continue using the system. You can track their progress and status through visual indicators and a job history.
 
+## Business Value at a Glance
+- **Users do not have to wait around.** Long tasks like processing 100 documents run in the background while the user keeps working.
+- **No lost work if the browser closes.** A job started in the morning keeps running and finishes even if the user closes the tab.
+- **Visible progress.** Users always know what is happening and roughly when it will finish.
+- **Easy to retry.** If something fails, the user can re-run only the failed pieces, not start everything over.
+- **Better use of system resources.** The system paces itself instead of overloading at busy moments.
+
 ## Why This Matters
 Many advanced functions of the Sikich Assistant, such as processing large documents, performing complex AI analyses, or anonymizing extensive datasets, can take a significant amount of time. If users had to wait for each of these operations to complete, the system would become inefficient and frustrating to use. Background jobs allow for a smooth, uninterrupted user experience, enabling continuous productivity while the system handles demanding tasks discreetly and efficiently.
 

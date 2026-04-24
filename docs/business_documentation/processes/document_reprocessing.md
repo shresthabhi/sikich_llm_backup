@@ -3,6 +3,13 @@
 ## TL;DR
 Document reprocessing allows you to re-enrich existing documents in the Sikich Assistant. This is useful when new AI models or processing techniques become available, or when an issue during the initial upload prevented full enrichment. From the user's perspective, it's a simple action to trigger an update for selected files.
 
+## Business Value at a Glance
+- **Past uploads benefit from new improvements.** When the system gets smarter, old documents get smarter too — no need to re-upload anything.
+- **Fix mistakes without losing work.** If an upload had errors, just reprocess instead of redoing the whole thing.
+- **Pick what to reprocess.** Run improvements on a small set first, see the results, then expand — no all-or-nothing.
+- **No downtime for users.** Reprocessing happens in the background while the system stays usable for everyone.
+- **Protects past investment.** The library of uploaded documents keeps growing in value over time, even as the technology evolves.
+
 ## Why This Matters
 The world of AI and data processing is constantly evolving. New, more powerful AI models, improved text extraction techniques, or enhanced knowledge graph algorithms become available over time. Reprocessing ensures that your existing documents can benefit from these advancements without needing to be re-uploaded from scratch. It also provides a mechanism to correct any processing errors that might have occurred during an initial upload, ensuring your entire document library is always at its peak analytical potential.
 

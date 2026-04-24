@@ -3,6 +3,13 @@
 ## TL;DR
 The Sikich Assistant provides a comprehensive set of tools for managing your documents, allowing you to easily list, browse, search, tag, and delete files. This includes both individual and bulk operations, ensuring that your document library remains organized, discoverable, and free from unnecessary data.
 
+## Business Value at a Glance
+- **A clean library means better answers.** Removing outdated or duplicate files keeps the system focused on what matters now.
+- **Find any document fast.** Filter by client, project, type, or date — no more clicking through nested folders.
+- **Bulk actions save hours.** Tag, delete, or organize hundreds of files in one click instead of one by one.
+- **Tags reflect how the firm thinks.** Group documents by client, engagement, status — whatever makes sense for your work.
+- **Lifecycle control.** Easy to archive what is old, keep what is current — supports retention and compliance policies.
+
 ## Why This Matters
 Effective file management is crucial for maintaining an organized, efficient, and clean document repository. It allows users to quickly locate specific information, group related documents, and remove obsolete data. Proper management prevents digital clutter, improves search accuracy, and ensures compliance by providing clear control over the lifecycle of each document.
 

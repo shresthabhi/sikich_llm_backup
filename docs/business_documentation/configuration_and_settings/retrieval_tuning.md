@@ -4,6 +4,20 @@ How to adjust how the Sikich Assistant finds information in your documents. Ever
 
 ---
 
+## Business Value at a Glance
+
+| Setting | Lever it gives you |
+|---|---|
+| **`RETRIEVAL_HYBRID_SEARCH_ENABLED`** | Combines exact keyword matches (project codes, IDs) with semantic recall — best for libraries that mix structured terms and prose |
+| **`RETRIEVAL_QUERY_REWRITING_ENABLED`** | Higher recall on ambiguous questions at modest cost (3 LLM calls per query) — pays off when users ask in their own words |
+| **`RETRIEVAL_RERANKING_ENABLED`** | Higher precision; pushes the most relevant chunks to the top — biggest impact in noisy / large libraries |
+| **`RETRIEVAL_CANDIDATE_COUNT`** | Trade thoroughness vs. cost — more candidates = better recall but more reranking work |
+| **`RETRIEVAL_TOP_K`** | How much context the LLM sees — higher = more complete answers, more tokens, more cost |
+
+Bottom line: these five settings are how you tune the **answer quality / cost / latency** triangle without writing code.
+
+---
+
 ## What You Can Actually Tune
 
 There are **exactly 5 retrieval settings**:

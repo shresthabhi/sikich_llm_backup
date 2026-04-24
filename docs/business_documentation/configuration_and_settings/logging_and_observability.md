@@ -4,6 +4,20 @@ How to control log verbosity and agent trace detail. Two env vars: `SIKICH_LOG_L
 
 ---
 
+## Business Value at a Glance
+
+| Setting | Business value |
+|---|---|
+| **`SIKICH_LOG_LEVEL`** | Right-size operational visibility — DEBUG when troubleshooting (full forensic trail), INFO in steady state (compact, low-storage) |
+| **`AGENT_TRACE_LEVEL`** | Choose how much "thinking" to show users — full transparency builds trust in chat UIs; concise/none is cleaner for embedded integrations |
+| **Per-query trace override** | Different surfaces (admin console vs. mobile app) can request different verbosity from the same backend — no separate deployment needed |
+| **Daily log rotation** | Predictable disk usage; old logs are easy to ship off-server for retention/compliance |
+| **Source-of-truth logs** | Every error, every failed retrieval, every long-running call is captured — supports root-cause analysis without re-running the issue |
+
+Bottom line: observability is what turns "the assistant is slow today" into a fixable, measurable problem.
+
+---
+
 ## Log Verbosity: `SIKICH_LOG_LEVEL`
 
 **Default**: `"INFO"` — read at `settings.py:46`

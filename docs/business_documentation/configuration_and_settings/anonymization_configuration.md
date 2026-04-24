@@ -4,6 +4,21 @@ How to configure the anonymization pipeline. All settings here map to real env v
 
 ---
 
+## Business Value at a Glance
+
+| Capability | Business value |
+|---|---|
+| **`ANONYMIZATION_ENABLED` master toggle** | Disable for internal-only deployments to save cost; enable for any deployment that will share insights externally |
+| **Three-list model (Known / Redact / DNR)** | Encodes the firm's data-sharing policy as configurable tables — policy changes are data changes, not code changes |
+| **LLM-augmented extraction** (`ANONYMIZATION_LLM_EXTRACTION_ENABLED`) | Higher recall on names SpaCy misses — run periodically on a sample to catch blind spots; keep off in steady state for cost |
+| **SpaCy model choice** (`SPACY_MODEL`) | Trade memory/speed vs. accuracy — `sm` for dev, `lg` for production |
+| **Mapping table** | Stable `[ENTITY_xxx]` placeholders across runs — lets anonymized analytics stay meaningful and reversals stay auditable |
+| **Anonymized graph** | Cross-document relationships survive redaction — *"we've done 7 migrations like this"* is sharable insight |
+
+Bottom line: these settings are how you turn "sensitive client data" into "shareable firm experience" without manual scrubbing.
+
+---
+
 ## The Five-Table Architecture
 
 Anonymization is controlled by **four name tables** in Azure Table Storage, plus a **mapping table**:

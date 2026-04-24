@@ -4,6 +4,20 @@ Three features are optional and gated behind environment variables. If their cre
 
 ---
 
+## Business Value at a Glance
+
+| Optional service | Business value when enabled | When to skip |
+|---|---|---|
+| **Knowledge Graph** (Cosmos DB Gremlin) | Cross-document relationship questions ("which clients use Filevine?", "find similar projects") + powers anonymized chat | Small libraries (<100 docs) where flat search is sufficient |
+| **Cohere Reranking** | Higher-quality reranking, faster than LLM reranking, often cheaper at scale | If you don't enable reranking at all, or volume is low enough that LLM reranker is acceptable |
+| **Azure Document Intelligence** | Table-aware PDF extraction — turns financial tables, rate cards, schedules into structured data | If your library is mostly text/Word documents with no complex tables |
+
+Each is opt-in: set credentials → feature appears. Remove credentials → feature disappears. No code changes needed for either direction.
+
+Bottom line: these are **buy what you need** features. Each adds capability with a clear cost; deployment can scale up its capabilities as ROI justifies.
+
+---
+
 ## Summary
 
 | Feature | Enables When Set | Default Behavior When Unset |
@@ -149,8 +163,8 @@ Can all three be enabled together? Yes. They're independent.
 | Config | Graph | Rerank | DocIntel |
 |---|---|---|---|
 | All off (minimum) | ❌ | ❌ | ❌ |
-| Graph only | ✅ | ❌ | ❌ |
-| Production quality | ✅ | ✅ (Cohere) | ✅ |
+| Graph only | | ❌ | ❌ |
+| Production quality | | (Cohere) | |
 | Budget mode | ❌ | ❌ | ❌ |
 
 ---

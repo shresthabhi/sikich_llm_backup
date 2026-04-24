@@ -4,6 +4,21 @@ This guide shows the complete timeline of what happens from upload to search rea
 
 ---
 
+## Business Value at a Glance
+
+| Workflow | Typical wall-clock | Business value |
+|---|---|---|
+| **Fast doc → searchable** | ~30 seconds | A consultant uploads a contract during a meeting and asks questions about it before the meeting ends |
+| **Slow doc (100-page scan) → searchable** | ~3 minutes | Even legacy scanned content joins the searchable library without manual transcription |
+| **Search-ready before enrichment** | Search is live in ~30s; enrichment finishes 15s later | User doesn't wait for "everything" — basic Q&A is available immediately, advanced features arrive shortly after |
+| **Question → answer** | ~250ms retrieval + a few seconds for streamed answer | Answers feel conversational; users don't lose train of thought |
+| **Document generation** | ~30 seconds end-to-end | Replaces 30–60 minutes of manual copy-paste-edit per SOW or proposal |
+| **Bulk upload (10 files in parallel)** | ~45 seconds for first complete | Onboards a whole engagement folder in the time it takes to grab coffee |
+
+Knowing these timings sets accurate user expectations and helps SLAs / capacity planning.
+
+---
+
 ## Complete Upload to Ready Timeline
 
 ### Fast Document Example (1-minute timeline)
@@ -26,7 +41,7 @@ Time    Event                              What's Happening
         │
 25s     Search index update                Adding all chunks to index
         │
-30s     ✅ DOCUMENT READY FOR SEARCH       User can start asking questions
+30s     DOCUMENT READY FOR SEARCH       User can start asking questions
         │
 30-45s  AI Enrichment (Background)         System adding insights
         │ - Summarization                  in background while user works
@@ -34,7 +49,7 @@ Time    Event                              What's Happening
         │ - Graph building
         │ - Metadata generation
         │
-45s     ✅ ENRICHMENT COMPLETE             Full features available
+45s     ENRICHMENT COMPLETE             Full features available
         │                                  (advanced search, AI features)
         │
 ```
@@ -57,11 +72,11 @@ Time    Event                              Status
         │
 90s     Chunking complete (200+ chunks)   Ready for index
         │
-120s    ✅ SEARCH READY                    User can start searching
+120s    SEARCH READY                    User can start searching
         │
 150s    Enrichment background processing  Enriching...
         │
-180s    ✅ ENRICHMENT COMPLETE             All features ready
+180s    ENRICHMENT COMPLETE             All features ready
 ```
 
 ---
@@ -90,7 +105,7 @@ After document is indexed (30s):
                     │         └───────┼───────┼────────┘
                     │                 │
                     │                 ▼
-                    │         ✅ ENRICHMENT DONE
+                    │         ENRICHMENT DONE
                     │
                     ▼
             All Features Enabled
@@ -105,31 +120,31 @@ After document is indexed (30s):
 ```mermaid
 timeline
     title Feature Availability During Processing
-    
+
     File Uploaded
         : Status: Processing
         : Can view: Upload progress
         : Cannot: Search, generate, chat
-    
+
     Text Extracted
         : Status: Processing
         : Can view: File info, upload progress
         : Cannot: Search yet, generate, chat
-    
+
     Indexing Complete
         : Status: Ready for Search
         : Can view: File in library
         : Can: Basic search (keyword)
         : Cannot: Advanced features, generate
-        : ✅ START SEARCHING NOW
-    
+        : START SEARCHING NOW
+
     Enrichment Complete
         : Status: Fully Ready
         : Can: All search types
         : Can: Advanced features (agent)
         : Can: Document generation
         : Can: View entities, summaries
-        : ✅ FULL SYSTEM READY
+        : FULL SYSTEM READY
 ```
 
 ### Feature Availability Details
@@ -271,7 +286,7 @@ User initiates: "Generate document from template"
      ├─ Adds metadata
      └─ Stores in system
      │
-30s  ✅ DOCUMENT READY
+30s  DOCUMENT READY
      ├─ Download link available
      └─ Metadata saved
 ```
@@ -309,7 +324,7 @@ User: "What are the project risks?"
        ├─ Apply ranking algorithm
        └─ Sort by relevance
        │
-250ms  ✅ RESULTS READY
+250ms  RESULTS READY
        └─ Top 5 returned to AI
            │
            0ms-5s   AI generates answer
@@ -360,7 +375,7 @@ Select 50 documents, tag all as "2024"
          ├─ Update indices
          └─ Update database
          │
-25s      ✅ COMPLETE
+25s      COMPLETE
          └─ All 50 documents updated
 
 Total time: ~25 seconds
@@ -434,9 +449,9 @@ System automatically:
 └─ Scales resources as needed
 
 User impact:
-✓ Everything still works
-✓ Slightly longer waits
-✓ Quality maintained
+Everything still works
+Slightly longer waits
+Quality maintained
 ```
 
 ---
@@ -468,16 +483,16 @@ User impact:
 
 ## Key Takeaways
 
-✅ **Fast by default** — Most operations < 1 minute
+**Fast by default** — Most operations < 1 minute
 
-✅ **Parallel processing** — Multiple steps run simultaneously
+**Parallel processing** — Multiple steps run simultaneously
 
-✅ **Progressive availability** — Search available before enrichment done
+**Progressive availability** — Search available before enrichment done
 
-✅ **Background work** — Enrichment continues while user works
+**Background work** — Enrichment continues while user works
 
-✅ **Resilient** — Failures handled gracefully
+**Resilient** — Failures handled gracefully
 
-✅ **Scalable** — Performance adapts to load
+**Scalable** — Performance adapts to load
 
-✅ **Transparent** — User sees progress and status
+**Transparent** — User sees progress and status

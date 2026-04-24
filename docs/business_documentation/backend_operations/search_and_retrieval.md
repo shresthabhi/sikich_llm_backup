@@ -4,6 +4,22 @@ This guide explains how the system finds relevant information when you ask a que
 
 ---
 
+## Business Value at a Glance
+
+| Capability | Business value |
+|---|---|
+| **Semantic search** (meaning-based) | Finds the right answer even when the user uses different words than the document — eliminates "I know it's in there but I can't find it" |
+| **Hybrid (semantic + keyword)** | Catches both conceptual matches *and* exact-string matches (project codes, IDs, client names) |
+| **Multi-query rewriting** (optional) | Broader recall on ambiguous questions — the system asks the question 3 ways and merges results |
+| **Reranking** (optional) | Pushes the most relevant chunks to the top — better answers, especially in noisy libraries |
+| **Citations with every answer** | Every claim is traceable to a source chunk — supports verification and audit |
+| **Sub-second retrieval** | Conversational pace; users don't lose flow waiting for answers |
+| **Filtering by metadata + tags** | Narrow the search to a client, project, or time period before semantic ranking — keeps results scoped to what matters |
+
+Bottom line: retrieval quality is what makes the assistant *trustworthy enough to act on*.
+
+---
+
 ## The Search Problem
 
 ```
@@ -14,11 +30,11 @@ User asks: "What is our project timeline?"
 
 Without smart search:              With smart search:
 ─────────────────────             ──────────────────
-❌ Keyword search finds "time"    ✅ Semantic search understands
+❌ Keyword search finds "time"    Semantic search understands
    "timeline" appears 200 times       "schedule" and "deadline" too
-   
-❌ Too many results               ✅ Returns most relevant 5
-❌ Hard to find the answer        ✅ Answer clearly visible
+
+❌ Too many results               Returns most relevant 5
+❌ Hard to find the answer        Answer clearly visible
 
 Solution: Multi-layer search strategy
 ```
@@ -30,25 +46,25 @@ Solution: Multi-layer search strategy
 ```mermaid
 graph TB
     A["User Question<br/>What is our project timeline?"] --> B["Multi-Layer Search"]
-    
+
     B --> C["Layer 1<br/>Semantic Search"]
     B --> D["Layer 2<br/>Keyword Search"]
     B --> E["Layer 3<br/>Metadata Search"]
-    
+
     C --> F["Finding by meaning<br/>+ timeframe concepts"]
     D --> G["Finding by exact words<br/>timeline, schedule, deadline"]
     E --> H["Finding by tags<br/>project, 2024"]
-    
+
     F --> I["50 candidate chunks"]
     G --> I
     H --> I
-    
+
     I --> J["Combine & Rank"]
-    
+
     J --> K["Top 5 Most Relevant"]
-    
+
     K --> L["Return to AI<br/>with citations"]
-    
+
     style K fill:#c8e6c9
 ```
 
@@ -80,17 +96,17 @@ Finds: All relevant documents regardless of exact wording
 sequenceDiagram
     actor User
     User->>System: Ask question
-    
+
     activate System
-    
+
     System->>Encoder: Convert question to meaning map
     Encoder-->>System: Semantic vector
-    
+
     System->>Index: Find similar meanings in documents
     Index-->>System: 50 candidates ranked by similarity
-    
+
     System-->>User: Results with sources
-    
+
     deactivate System
 ```
 
@@ -103,7 +119,7 @@ Semantic system understands:
   - Could mention: Completion, deadline, finish, close
   - Similar terms: Schedule, timeline, milestones
   - Results include: Documents with any of these concepts
-  
+
 Keyword system would find:
   - Documents mentioning "wrap" (only 2 mentions)
   - Would miss timeline documents using other words
@@ -120,10 +136,10 @@ This layer finds **exact or partial word matches** in documents.
 ```
 Query: "budget constraints"
 Finds:
-  ✓ "The project budget is constrained..."
-  ✓ "Budget constraints include..."
-  ✓ "Constraints on the annual budget..."
-  ✓ "Budgetary limitations..."
+  "The project budget is constrained..."
+  "Budget constraints include..."
+  "Constraints on the annual budget..."
+  "Budgetary limitations..."
 ```
 
 ### Why Both Matter
@@ -183,29 +199,29 @@ graph TB
     A["Semantic Results<br/>50 candidates"]
     B["Keyword Results<br/>30 candidates"]
     C["Metadata Results<br/>15 candidates"]
-    
+
     A --> D["Combine All"]
     B --> D
     C --> D
-    
+
     D --> E["Remove Duplicates"]
-    
+
     E --> F["Smart Ranking Algorithm"]
-    
+
     F -->|"Semantic<br/>relevance"| G["Score: 90"]
     F -->|"Keyword<br/>match"| H["Score: 85"]
     F -->|"Metadata<br/>match"| I["Score: 95"]
     F -->|"Recency"| J["Score: 80"]
     F -->|"Popularity"| K["Score: 75"]
-    
+
     G --> L["Final Ranking"]
     H --> L
     I --> L
     J --> L
     K --> L
-    
+
     L --> M["Top 5 Results<br/>Presented"]
-    
+
     style M fill:#c8e6c9
 ```
 
@@ -284,10 +300,10 @@ Same question asked again:
 ### Index Optimization
 
 The system automatically:
-- ✓ Removes duplicate chunks
-- ✓ Cleans up invalid entries
-- ✓ Rebalances index for speed
-- ✓ Maintains backup indices
+- Removes duplicate chunks
+- Cleans up invalid entries
+- Rebalances index for speed
+- Maintains backup indices
 
 ---
 
@@ -352,19 +368,19 @@ Time: ~300ms
 
 ## Search Best Practices
 
-### ✅ Good Queries
+### Good Queries
 
 ```
-✓ "What is our project budget for 2024?"
+"What is our project budget for 2024?"
   → Specific, clear intent, measurable
 
-✓ "Find all contracts signed with ACME Corp"
+"Find all contracts signed with ACME Corp"
   → Clear entity, specific action
 
-✓ "When does Phase 2 start?"
+"When does Phase 2 start?"
   → Clear question with single answer
 
-✓ "Compare technology stacks A vs B"
+"Compare technology stacks A vs B"
   → Clear comparison request
 ```
 
@@ -401,16 +417,16 @@ Use:        "What is the total project budget?"
 
 ## Key Takeaways
 
-✅ **Multi-layer approach** — Semantic + keyword + metadata = better results
+**Multi-layer approach** — Semantic + keyword + metadata = better results
 
-✅ **Meaning-aware** — Understands intent, not just words
+**Meaning-aware** — Understands intent, not just words
 
-✅ **Smart ranking** — Combines multiple relevance signals
+**Smart ranking** — Combines multiple relevance signals
 
-✅ **Fast** — Results in milliseconds to seconds
+**Fast** — Results in milliseconds to seconds
 
-✅ **Flexible** — Handles simple and complex questions
+**Flexible** — Handles simple and complex questions
 
-✅ **Optimized** — Caching and indexing for performance
+**Optimized** — Caching and indexing for performance
 
-✅ **Accessible** — Results always include sources for verification
+**Accessible** — Results always include sources for verification

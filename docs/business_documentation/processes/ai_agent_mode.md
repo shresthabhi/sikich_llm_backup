@@ -3,6 +3,13 @@
 ## TL;DR
 AI Agent Mode transforms the Sikich Assistant from a simple Q&A system into a proactive problem-solver. It allows the AI to understand complex requests, formulate multi-step plans, and utilize a suite of up to 14 specialized tools to gather, analyze, and synthesize information from your documents, providing more comprehensive and insightful answers.
 
+## Business Value at a Glance
+- **Handles complex questions, not just simple lookups.** Things like "compare these three SOWs" or "find every project that used Salesforce" get done in one step.
+- **Replaces work that used to take hours.** The agent searches, compares, summarizes, and pulls relationships across documents — all without manual effort.
+- **Transparent reasoning.** Users can see what the agent did and which documents it used, so they can trust and verify the answer.
+- **Scales expertise.** A junior consultant gets answers as thorough as a senior consultant would have produced — the agent knows which tools to use.
+- **One assistant, many capabilities.** Search, comparison, summary, document generation, and relationship queries all live behind a single chat box.
+
 ## Why This Matters
 Agent Mode is critical for addressing complex business challenges that require more than a simple lookup. By empowering the AI to perform multi-step reasoning and use various tools, the system can tackle intricate questions, perform detailed analyses, and automate tasks that would otherwise require significant manual effort. This leads to deeper insights, more thorough responses, and ultimately, more valuable assistance for the user.
 

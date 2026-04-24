@@ -4,13 +4,24 @@ This guide documents **every setting that can actually be changed** in the Sikic
 
 > **How the system is configured**: All behavioral settings are controlled via **environment variables** in a `.env` file at the project root. AI behavior is controlled via **prompt strings** in Python source files.
 
+### Why these settings matter to the business
+
+Configuration is the lever for balancing **cost, speed, quality, and compliance** against each other:
+
+- **Cost levers**: `MAX_TOOL_CALLS`, smart vs. fast deployments, retrieval candidate count, reranking on/off
+- **Quality levers**: reranking, query rewriting, top-K, smart-LLM choice, prompt edits
+- **Speed levers**: hybrid search, fast-LLM choice, log verbosity
+- **Compliance levers**: anonymization toggle, name tables, anonymized graph, audit logging
+
+Tuning these doesn't require code changes — most are env-var edits + a backend restart.
+
 ---
 
 ## Where Settings Live
 
 ```
 Project_v1/
-├── .env                                ← Environment variables (all behavior toggles, 
+├── .env                                ← Environment variables (all behavior toggles,
 │                                         limits, API keys, feature flags)
 │
 ├── core/config/settings.py             ← Reads .env and hardcoded constants
@@ -36,7 +47,7 @@ Project_v1/
 
 ## What's Configurable vs. Hardcoded
 
-### ✅ Configurable via `.env`
+### Configurable via `.env`
 - Azure service credentials and endpoints
 - LLM deployment names (smart/fast)
 - LLM temperature

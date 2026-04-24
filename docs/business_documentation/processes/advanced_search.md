@@ -3,6 +3,13 @@
 ## TL;DR
 The Sikich Assistant goes beyond basic keyword matching with its advanced search capabilities. It combines "hybrid search" (mixing traditional and AI-driven methods), "query rewriting" (improving your search terms), and "re-ranking" (prioritizing the most relevant results) to deliver highly accurate and contextually rich information from your documents.
 
+## Business Value at a Glance
+- **Find the right answer the first time.** Users do not have to know exact words used in a document — the system understands what they mean.
+- **Less time spent searching.** A search that used to take minutes of opening files turns into a few seconds.
+- **Catches both meaning and exact terms.** Useful when looking for both ideas ("project risks") and specific items (project codes, names).
+- **Better answers in noisy libraries.** Reranking pushes the most relevant content to the top, so users see good results even with thousands of documents.
+- **Improves over time.** As tuning is adjusted, every user across the firm gets better results without changing how they search.
+
 ## Why This Matters
 In a world saturated with information, the ability to quickly and precisely find what you need is paramount. Advanced Search ensures that even complex, nuanced queries yield the most relevant results from your extensive document library. It cuts through noise, understands intent, and significantly reduces the time users spend digging for answers, thereby boosting productivity and improving the quality of decisions made based on the retrieved information.
 

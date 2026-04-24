@@ -13,6 +13,20 @@ The Sikich Assistant works like a team of specialized workers:
 - **Search Expert**: Helps find the right information when you ask
 - **Document Crafter**: Creates new documents based on templates
 
+### Why this matters to the business
+
+Each specialized worker in the pipeline exists to turn a specific, measurable cost into a capability:
+
+| Worker / Stage | Business value delivered |
+|---|---|
+| Intake Worker | Prevents duplicate ingestion — saves storage cost and keeps the library clean for accurate analytics |
+| Preparation Team | Makes every document AI-readable, including scans, so no file is a dead-end |
+| Indexing Team | Converts minutes-long file hunts into sub-second answers |
+| Enrichment Team | Adds summaries, entities, and metadata automatically — replacing hours of manual tagging per document |
+| Knowledge Architect | Surfaces cross-document relationships that no single person could hold in their head |
+| Search Expert | Answers questions with cited evidence — reduces "are we sure about this?" cycles |
+| Document Crafter | Replaces 30–60 minutes of SOW/proposal boilerplate with a 30-second generation |
+
 ---
 
 ## Quick Navigation
@@ -32,23 +46,23 @@ The Sikich Assistant works like a team of specialized workers:
 
 ```mermaid
 graph LR
-    A["📄 File Upload"] --> B["✅ Duplicate Check"]
+    A["📄 File Upload"] --> B["Duplicate Check"]
     B --> C["📖 Text Extraction"]
     C --> D["🔪 Smart Chunking"]
     D --> E["🔒 Secure Storage"]
     E --> F["🎓 AI Enrichment"]
     F --> G["🔍 Indexing"]
     G --> H["📚 Ready for Search"]
-    
+
     H --> I{"User Action"}
     I -->|Ask Question| J["🤖 AI Agent"]
     I -->|Generate Document| K["📝 Document Generator"]
     I -->|Browse Knowledge| L["🗺️ Knowledge Graph"]
-    
+
     J --> M["📤 Answer with Sources"]
     K --> N["📄 New Document"]
     L --> O["🔗 Document Connections"]
-    
+
     style A fill:#e1f5ff
     style H fill:#c8e6c9
     style M fill:#fff9c4

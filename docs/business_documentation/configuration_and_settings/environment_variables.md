@@ -5,6 +5,18 @@ Complete reference for every environment variable the Sikich Assistant reads. Ea
 > **File location**: `.env` at the project root (same level as `requirements.txt`).
 > **Restart required**: Yes — the backend reads env vars only at startup.
 
+### Why this matters to the business
+
+Environment variables are the **non-developer-friendly control panel** for the entire assistant. Each variable below is a lever you can pull to:
+
+- **Reduce costs** without redeploying code (trim `MAX_TOOL_CALLS`, cap candidate counts)
+- **Increase quality** for high-stakes queries (enable reranking, raise `TOP_K`)
+- **Adapt to compliance changes** (toggle anonymization, switch name tables)
+- **Migrate Azure resources** (swap endpoints / keys / deployments without rebuilding)
+- **Enable optional services** (Cohere, Document Intelligence, knowledge graph) only when ROI justifies them
+
+Treat this file as the operations runbook for tuning the system at the business level.
+
 ---
 
 ## How to Read This Reference
@@ -60,7 +72,7 @@ Complete reference for every environment variable the Sikich Assistant reads. Ea
 | `MAX_TOOL_CALLS` | `5` | Maximum tool invocations the agent is allowed per query. Protects against infinite loops. Raising this allows more thorough answers but increases cost and latency. | `settings.py:43` |
 
 **Impact of raising `MAX_TOOL_CALLS`**:
-- ✅ Agent can do more thorough multi-step reasoning (e.g., search 5 documents then compare)
+- Agent can do more thorough multi-step reasoning (e.g., search 5 documents then compare)
 - ❌ Each tool call is an LLM round-trip — raising to 10 roughly doubles max cost per query
 - ❌ Slower responses for complex queries
 

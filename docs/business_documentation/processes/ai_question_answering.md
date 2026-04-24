@@ -4,6 +4,15 @@ Ask natural-language questions about your uploaded documents and get answers wit
 
 ---
 
+## Business Value at a Glance
+- **Ask in plain English.** Users do not need to know how to phrase a query — they ask questions the way they would ask a colleague.
+- **Every answer is cited.** Each answer points back to the exact documents and sections it came from, so users can verify before acting.
+- **Saves hours of reading.** Instead of opening 5 long documents to find one fact, users get the fact and the reference in seconds.
+- **Same-question, same-answer reliability.** The system gives consistent answers, so two team members get the same result from the same library.
+- **Knowledge is always available.** New hires, traveling consultants, and after-hours users all have the same access to the firm's institutional knowledge.
+
+---
+
 ## Where to Chat
 
 Navigate to the **Chat** page (`/chat`) from the main menu.

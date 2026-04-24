@@ -4,6 +4,16 @@ Create an anonymized knowledge base so you can share insights and experience acr
 
 ---
 
+## Business Value at a Glance
+- **Share experience, not identity.** Talk publicly about "12 similar engagements" without naming any client.
+- **Unlocks marketing and sales material.** Past project content becomes safe to use in pitches, case studies, and blog posts.
+- **One library, two views.** The same documents power internal work (full detail) and external communication (anonymized) — no duplicate data entry.
+- **Defensible to compliance.** Every redaction is the result of a documented human decision, with a full audit trail.
+- **Stable across time.** The same client always becomes the same placeholder, so anonymized analytics still tell a coherent story.
+- **Reversible if needed.** Authorized reviewers can look up which placeholder maps to which real name for audit purposes.
+
+---
+
 ## Where to Anonymize
 
 Navigate to the **Anonymization** page (`/anonymization`) from the main menu.

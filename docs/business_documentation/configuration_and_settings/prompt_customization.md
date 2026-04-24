@@ -6,6 +6,21 @@ How to change what the AI agent says and how it behaves. Every prompt documented
 
 ---
 
+## Business Value at a Glance
+
+| Prompt section | Business value of customizing it |
+|---|---|
+| **`PROMPT_BASE`** (identity, formatting, planning rules) | Sets the assistant's voice and discipline — consistent persona across every conversation |
+| **`PROMPT_SEARCH`** (coverage rules, retry logic) | Tunes how exhaustive the agent is on "list all" / "find every" queries — trade thoroughness vs. speed |
+| **`PROMPT_GENERATE`** (9-step doc generation workflow) | Defines the firm's "how we make a SOW" methodology — institutional knowledge in prompt form |
+| **`PROMPT_GRAPH`** (when/how to use the knowledge graph) | Controls when the agent reaches into cross-document relationships vs. flat search |
+| **`ANONYMIZED_MODE_RULES`** | The behavioral guarantee that anonymized chat never leaks identifying details — compliance-critical |
+| **`_TOOL_DESCRIPTIONS`** | Each tool's one-line pitch to the agent — clearer descriptions = better tool selection = fewer wrong-tool detours |
+
+Bottom line: prompts are where you encode firm policy, voice, and methodology *without* paying for model fine-tuning.
+
+---
+
 ## Where Prompts Live
 
 All agent-facing prompts are in two locations:

@@ -3,6 +3,14 @@
 ## TL;DR
 The Sikich Assistant automatically builds a dynamic "map of connections" called a Knowledge Graph. This graph links together key entities like clients, projects, technologies, and documents, helping you visualize relationships, uncover hidden insights, and navigate your information more intuitively than traditional search.
 
+## Business Value at a Glance
+- **See the big picture across all documents.** Instantly see every project a client has, or every engagement that used a specific technology.
+- **Surface insights nobody held in their head.** Relationships across years of work become visible in seconds.
+- **Better answers to "have we done this before?"** The system can reach into the connections, not just the words.
+- **Stronger sales conversations.** Quickly pull "we have done X for clients similar to this prospect" with real evidence.
+- **Onboards new hires faster.** A new consultant can explore the firm's history visually instead of asking around.
+- **Built automatically.** No analyst spends time mapping relationships — the system does it during upload.
+
 ## Why This Matters
 The Knowledge Graph elevates information discovery beyond simple keyword searches. It reveals the intricate relationships between different pieces of information across your entire document repository, allowing you to understand context, identify dependencies, and uncover insights that would be impossible to find otherwise. This interconnected view helps in strategic decision-making, understanding complex project landscapes, and improving overall data literacy within the organization.
 

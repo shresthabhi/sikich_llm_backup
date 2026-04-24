@@ -30,27 +30,27 @@ When a document is uploaded and processed, the system performs these analyses in
 ```mermaid
 graph TB
     A["Document Processed"] --> B["🏭 Enrichment Pipeline Starts"]
-    
+
     B --> C["📝 Summarization"]
     B --> D["👥 Entity Extraction"]
     B --> E["🔗 Graph Building"]
     B --> F["🏷️ Metadata Generation"]
-    
+
     C --> G["Short Summary"]
     C --> H["Long Summary"]
-    
+
     D --> I["People Identified"]
     D --> J["Organizations"]
     D --> K["Locations"]
     D --> L["Dates & Events"]
-    
+
     E --> M["Document Connections"]
     E --> N["Relationship Mapping"]
-    
+
     F --> O["Tags & Categories"]
     F --> P["Risk Assessment"]
-    
-    G --> Q["✓ Enrichment Complete"]
+
+    G --> Q["Enrichment Complete"]
     H --> Q
     I --> Q
     J --> Q
@@ -60,7 +60,7 @@ graph TB
     N --> Q
     O --> Q
     P --> Q
-    
+
     style Q fill:#c8e6c9
 ```
 
@@ -126,26 +126,26 @@ Scenario 2: Finding Right Document
 sequenceDiagram
     actor Document
     Document->>AI: Analyze text
-    
+
     activate AI
-    
+
     AI->>NameExtractor: Find people
     NameExtractor-->>AI: ["John Smith", "Jane Doe"]
-    
+
     AI->>CompanyExtractor: Find organizations
     CompanyExtractor-->>AI: ["ACME Corp", "XYZ Inc"]
-    
+
     AI->>LocationExtractor: Find places
     LocationExtractor-->>AI: ["New York", "London"]
-    
+
     AI->>DateExtractor: Find dates/times
     DateExtractor-->>AI: ["2024-Q1", "January 15, 2024"]
-    
+
     AI->>ContextAnalyzer: Understand relationships
     ContextAnalyzer-->>AI: ["John Smith works at ACME Corp"]
-    
+
     AI-->>Document: All entities extracted
-    
+
     deactivate AI
 ```
 
@@ -200,14 +200,14 @@ graph TB
     C["John Smith<br/>(Person)"]
     D["Cloud Migration<br/>(Technology)"]
     E["2024<br/>(Time Period)"]
-    
+
     A -->|"initiated"| B
     B -->|"led by"| C
     B -->|"uses"| D
     B -->|"started in"| E
     C -->|"works at"| A
     D -->|"deployed in"| A
-    
+
     style A fill:#ffe0b2
     style B fill:#bbdefb
     style C fill:#f0f4c3
@@ -299,19 +299,19 @@ Dashboard: "What % of documents are high-risk?"
 ```mermaid
 timeline
     title Processing Timeline
-    
+
     File Upload
         : Duplicate check
         : Text extraction
         : Chunking
         : Storage
-    
+
     Enrichment Phase (All in Parallel)
         : Summarization running
         : Entity extraction running
         : Graph building running
         : Metadata generation running
-    
+
     All Complete
         : Document fully enriched
         : Ready for advanced features
@@ -386,25 +386,25 @@ Standard: People, organizations, dates
 ### Enrichment Quality Metrics
 
 The system tracks:
-- ✓ Extraction accuracy rate
-- ✓ Entity match rates
-- ✓ Graph relationship validation
-- ✓ Summary quality scores
+- Extraction accuracy rate
+- Entity match rates
+- Graph relationship validation
+- Summary quality scores
 
 ---
 
 ## Key Takeaways
 
-✅ **Automatic** — Runs without manual intervention
+**Automatic** — Runs without manual intervention
 
-✅ **Comprehensive** — Multiple types of enrichment applied
+**Comprehensive** — Multiple types of enrichment applied
 
-✅ **Parallel** — Fast processing through parallelization
+**Parallel** — Fast processing through parallelization
 
-✅ **Intelligent** — AI-powered analysis creates real insights
+**Intelligent** — AI-powered analysis creates real insights
 
-✅ **Updatable** — Re-enrich documents to get latest insights
+**Updatable** — Re-enrich documents to get latest insights
 
-✅ **Connected** — Entities linked in knowledge graph for discovery
+**Connected** — Entities linked in knowledge graph for discovery
 
-✅ **Useful** — Powers search, recommendations, analytics
+**Useful** — Powers search, recommendations, analytics

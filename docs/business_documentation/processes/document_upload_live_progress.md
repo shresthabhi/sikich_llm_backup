@@ -3,6 +3,13 @@
 ## TL;DR
 When you upload documents, the Sikich Assistant displays real-time progress, breaking down the entire process into seven clear stages. This allows you to monitor the status of your files, understand what's happening behind the scenes, and quickly identify any issues like skipped or failed documents.
 
+## Business Value at a Glance
+- **Users see exactly what is happening.** No more "is it stuck or just slow?" — the screen shows current step and which file is being processed.
+- **Less anxiety on long uploads.** When 50 files are processing, the user can see real progress instead of staring at a spinner.
+- **Spot problems early.** If one file fails, the user knows right away and can move on without losing the rest of the batch.
+- **Confidence in the system.** Showing the work builds trust — users see the system is doing real things, not just appearing to work.
+- **Better support conversations.** When something goes wrong, users can describe exactly which step failed.
+
 ## Why This Matters
 Real-time progress updates provide transparency and reassurance, especially when dealing with large or numerous documents. Users can see that their files are actively being processed, understand how far along the system is, and estimate when their documents will be ready for search and AI interaction. This prevents frustration from waiting without feedback and allows for immediate action if errors occur.
 

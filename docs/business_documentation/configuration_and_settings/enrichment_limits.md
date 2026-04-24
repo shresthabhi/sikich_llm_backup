@@ -4,6 +4,20 @@ How much of a document's text is sent to the LLM during enrichment. These are co
 
 ---
 
+## Business Value at a Glance
+
+| Limit | Lever it gives you |
+|---|---|
+| **`SUMMARY_SHORT_CHARS`** | Quick-look summary length — raise for longer documents that need richer one-paragraph summaries |
+| **`SUMMARY_LONG_CHARS`** | Detailed summary depth — raise when later sections of long documents (financial appendices, legal addenda) carry meaningful content |
+| **`ENTITY_EXTRACTION_CHARS`** | Entity recall on long documents — raise when extracted entities lists feel incomplete |
+
+These limits run **once per document at ingestion** (or reprocessing), so the cost is per-upload, not per-question. Tune them once, see the savings repeat per file.
+
+Bottom line: this is the simplest cost lever for ingestion — directly trades token spend against summary/entity completeness.
+
+---
+
 ## The Three Limits
 
 All three are simple character counts defined in `core/config/settings.py`:

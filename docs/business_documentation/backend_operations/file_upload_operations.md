@@ -9,10 +9,10 @@ sequenceDiagram
     actor User
     User->>System: Drop file or click upload
     activate System
-    
+
     System->>DuplicateCheck: Generate fingerprint
     DuplicateCheck-->>System: Match found? Yes/No
-    
+
     alt Document is duplicate
         System-->>User: Show duplicate warning
         User->>System: Skip / Replace / Keep Both
@@ -23,16 +23,16 @@ sequenceDiagram
         OCRService-->>TextExtraction: Text content
         TextExtraction-->>System: Full text extracted
         deactivate TextExtraction
-        
+
         System->>CloudStorage: Upload original file
         System->>CloudStorage: Upload extracted text
-        
+
         System->>ChunkingService: Break into pieces
         ChunkingService-->>System: Chunks ready
-        
+
         System->>SearchIndex: Add chunks to index
         SearchIndex-->>System: Indexed and searchable
-        
+
         System->>Enrichment: Start AI analysis
         activate Enrichment
         par Parallel Processing
@@ -42,7 +42,7 @@ sequenceDiagram
         end
         Enrichment-->>System: Enrichment complete
         deactivate Enrichment
-        
+
         System-->>User: File ready for search!
     end
     deactivate System
@@ -64,7 +64,7 @@ sequenceDiagram
 🔄 Duplicate Found
 ├─ ⏭️  Skip (Don't upload again)
 ├─ 🔄 Replace (Update with new version)
-└─ ✅ Keep Both (Store both versions)
+└─ Keep Both (Store both versions)
 ```
 
 **Why it matters:**
@@ -92,8 +92,8 @@ sequenceDiagram
 graph LR
     A["📄 Scanned PDF"] --> B["📸 Image Recognition"]
     B --> C["🔤 Text Conversion"]
-    C --> D["✓ Searchable Text"]
-    
+    C --> D["Searchable Text"]
+
     style A fill:#ffecb3
     style B fill:#ffe0b2
     style C fill:#f0f4c3
@@ -130,9 +130,9 @@ Cloud Storage
 ```
 
 **Security:**
-- ✅ Encrypted at rest
-- ✅ Access controls enforced
-- ✅ Backup copies maintained
+- Encrypted at rest
+- Access controls enforced
+- Backup copies maintained
 
 ---
 
@@ -144,16 +144,16 @@ Cloud Storage
 
 ```mermaid
 graph TB
-    A["📖 Full Document<br/>30 pages"] 
+    A["📖 Full Document<br/>30 pages"]
     A -->|"Would be too large<br/>for AI to analyze<br/>at once"| B["❌ Problem"]
-    
+
     C["✂️ Smart Chunking<br/>Respects structure<br/>250-500 word chunks"]
-    C -->|"Each chunk contains<br/>complete, meaningful<br/>information"| D["✅ Solution"]
-    
+    C -->|"Each chunk contains<br/>complete, meaningful<br/>information"| D["Solution"]
+
     D --> E["🎯 Better Search Results"]
     D --> F["💡 More Accurate Answers"]
     D --> G["⚡ Faster Processing"]
-    
+
     style A fill:#ffccbc
     style B fill:#ffccbc
     style C fill:#c8e6c9
@@ -187,9 +187,9 @@ Each chunk stays self-contained and meaningful!
 ```
 
 **Benefits:**
-- ✓ More accurate search results
-- ✓ Better AI answers with less confusion
-- ✓ Faster processing and retrieval
+- More accurate search results
+- Better AI answers with less confusion
+- Faster processing and retrieval
 
 ---
 
@@ -219,7 +219,7 @@ graph TB
     A --> F["👤 People"]
     A --> G["🏢 Organizations"]
     A --> H["📎 Document Type"]
-    
+
     B --> I["Ready for Search"]
     C --> I
     D --> I
@@ -227,7 +227,7 @@ graph TB
     F --> I
     G --> I
     H --> I
-    
+
     style I fill:#c8e6c9
     style A fill:#e1f5ff
 ```
@@ -248,26 +248,26 @@ graph TB
 ```mermaid
 timeline
     title Document Enrichment Process (Runs Automatically)
-    
+
     Stored as Chunks
         : Chunks ready in database
-    
+
     Summarization (Parallel)
         : Short summary created
         : Long summary created
-    
+
     Entity Extraction (Parallel)
         : Key people identified
         : Organizations extracted
         : Dates/locations identified
         : Financial terms noted
         : Technical concepts tagged
-    
+
     Graph Building (Parallel)
         : Document linked to clients
         : Project relationships identified
         : Technology connections made
-    
+
     Enrichment Complete
         : Full context added
         : Ready for advanced search
@@ -309,7 +309,7 @@ gantt
     title Document Upload Timeline (Average Times)
     dateFormat YYYY-MM-DD
     axisFormat %H:%M:%S
-    
+
     Duplicate Check          :check, 2024-01-01 00:00:00, 1s
     Text Extraction (Fast)   :extract, 2024-01-01 00:00:01, 2s
     Cloud Storage Upload     :storage, 2024-01-01 00:00:03, 1s
@@ -317,7 +317,7 @@ gantt
     Indexing                 :index, 2024-01-01 00:00:06, 2s
     Enrichment (Parallel)    :enrich, 2024-01-01 00:00:08, 5s
     Ready for Search         :ready, 2024-01-01 00:00:13, 0s
-    
+
     style check fill:#fff9c4
     style extract fill:#fff9c4
     style storage fill:#c8e6c9
@@ -350,14 +350,14 @@ gantt
 
 ## Key Takeaways
 
-✅ **Automatic & Intelligent** — All processing happens without manual intervention
+**Automatic & Intelligent** — All processing happens without manual intervention
 
-✅ **Secure** — Data encrypted at rest and in transit
+**Secure** — Data encrypted at rest and in transit
 
-✅ **Fast** — Most documents ready for search in under 1 minute
+**Fast** — Most documents ready for search in under 1 minute
 
-✅ **Complete** — Full content accessible, including scanned documents
+**Complete** — Full content accessible, including scanned documents
 
-✅ **Smart** — Structure-aware chunking provides better search results
+**Smart** — Structure-aware chunking provides better search results
 
-✅ **Enriched** — AI adds context automatically for better insights
+**Enriched** — AI adds context automatically for better insights

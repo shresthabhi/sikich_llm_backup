@@ -4,6 +4,21 @@ This guide explains how documents are broken down into searchable pieces and org
 
 ---
 
+## Business Value at a Glance
+
+| Capability | Business value |
+|---|---|
+| **Smart chunking** (respects sections and headers) | Answers cite the right *section* of a long document, not a random paragraph — reviewers can verify in seconds |
+| **Structured metadata per chunk** (file_hash, chunk_id, section path) | Every answer is traceable back to a specific page/section — defensible in client conversations and audits |
+| **Vector embeddings per chunk** | Search by meaning, not exact words — finds relevant content even when users ask in different terms than the document uses |
+| **Hybrid index (vector + keyword)** | Best of both worlds: semantic recall plus exact-match precision for IDs, codes, names |
+| **Indexing happens automatically** | Zero curation effort — every uploaded document is search-ready within seconds |
+| **Chunk re-indexing on policy change** | Improvements (better chunking, better embeddings) can be rolled out across the entire library without re-uploading anything |
+
+Bottom line: the chunk-and-index pipeline is what turns "a folder of files" into "a question-answering library."
+
+---
+
 ## Overview: From Document to Searchable Index
 
 ```mermaid
@@ -14,7 +29,7 @@ graph TB
     D -->|"Convert meaning"| E["🧠 Generate Embeddings"]
     E -->|"Organize"| F["📚 Build Index"]
     F -->|"Ready"| G["⚡ Instant Search"]
-    
+
     style A fill:#ffecb3
     style C fill:#ffe0b2
     style F fill:#c8e6c9
@@ -30,7 +45,7 @@ graph TB
 ### Why Not Just Search the Whole Document?
 
 ```
-❌ Without Chunking          ✅ With Chunking
+❌ Without Chunking          With Chunking
 ──────────────────          ─────────────────
 30-page document         →  50 meaningful chunks
 Too much for AI at once   →  Perfect size for AI
@@ -58,16 +73,16 @@ graph TB
     A["Read Document"] --> B{"Is this<br/>a markdown<br/>or structured<br/>document?"}
     B -->|"Yes: Headers present"| C["📋 Structure-Aware Chunking"]
     B -->|"No: Plain text"| D["📊 Semantic Chunking"]
-    
+
     C --> E["Identify all headers<br/>H1, H2, H3..."]
     E --> F["Group content<br/>under headers"]
     F --> G["Chunk at natural<br/>boundaries"]
-    
+
     D --> H["Split at<br/>paragraph breaks"]
     H --> G
-    
-    G --> I["✓ Meaningful chunks<br/>ready for search"]
-    
+
+    G --> I["Meaningful chunks<br/>ready for search"]
+
     style C fill:#c8e6c9
     style D fill:#bbdefb
     style I fill:#a5d6a7
@@ -112,10 +127,10 @@ The system identifies these elements:
 
 ### Step 1: Text Chunks Created
 ```
-Chunk 1: "Project Charter defines the objectives and constraints 
-         of the initiative. The primary goal is to deliver a 
+Chunk 1: "Project Charter defines the objectives and constraints
+         of the initiative. The primary goal is to deliver a
          modern cloud migration platform supporting 500+ users..."
-         
+
 Chunk 2: "Timeline: Phase 1 (3 months): Planning and architecture
          Phase 2 (4 months): Development and testing
          Phase 3 (1 month): Deployment and training..."
@@ -127,7 +142,7 @@ graph LR
     A["Raw Text Chunk"] -->|"AI analysis"| B["🧠 Semantic Embedding"]
     B -->|"Create map of<br/>meaning"| C["🗺️ Vector Space"]
     C -->|"Ready for<br/>search"| D["🔍 Search Ready"]
-    
+
     style B fill:#c8e6c9
     style C fill:#bbdefb
     style D fill:#a5d6a7
@@ -186,23 +201,23 @@ sequenceDiagram
     actor User
     User->>System: Ask question
     User->>System: "What are the budget constraints?"
-    
+
     activate System
-    
+
     System->>SemanticIndex: Search for "budget" concept
     SemanticIndex-->>System: Top 20 candidates
-    
+
     System->>KeywordIndex: Search for "budget" keyword
     KeywordIndex-->>System: Exact matches
-    
+
     System->>MetadataIndex: Search by tags
     MetadataIndex-->>System: Tagged documents
-    
+
     System->>Reranker: Rank by relevance
     Reranker-->>System: Top 5 chunks sorted
-    
+
     System-->>User: "Based on chunks 3, 7, 12..."
-    
+
     deactivate System
 ```
 
@@ -223,10 +238,10 @@ sequenceDiagram
 ### Index Health
 
 The system automatically:
-- ✅ Removes invalid entries
-- ✅ Updates stale information
-- ✅ Rebalances for performance
-- ✅ Maintains backup copies
+- Removes invalid entries
+- Updates stale information
+- Rebalances for performance
+- Maintains backup copies
 
 ---
 
@@ -298,14 +313,14 @@ Smarter ranking = Better answers
 
 ## Key Takeaways
 
-✅ **Smart, not dumb** — Respects document structure
+**Smart, not dumb** — Respects document structure
 
-✅ **Semantic** — Understands meaning, not just keywords
+**Semantic** — Understands meaning, not just keywords
 
-✅ **Fast** — Index enables instant search
+**Fast** — Index enables instant search
 
-✅ **Comprehensive** — Multiple index types for different searches
+**Comprehensive** — Multiple index types for different searches
 
-✅ **Accurate** — Smart chunking = better AI answers
+**Accurate** — Smart chunking = better AI answers
 
-✅ **Maintainable** — Automatic index updates and health checks
+**Maintainable** — Automatic index updates and health checks
