@@ -304,28 +304,6 @@ Basic discovery                Advanced discovery
 
 ## Complete Timeline
 
-```mermaid
-gantt
-    title Document Upload Timeline (Average Times)
-    dateFormat YYYY-MM-DD
-    axisFormat %H:%M:%S
-
-    Duplicate Check          :check, 2024-01-01 00:00:00, 1s
-    Text Extraction (Fast)   :extract, 2024-01-01 00:00:01, 2s
-    Cloud Storage Upload     :storage, 2024-01-01 00:00:03, 1s
-    Chunking                 :chunk, 2024-01-01 00:00:04, 2s
-    Indexing                 :index, 2024-01-01 00:00:06, 2s
-    Enrichment (Parallel)    :enrich, 2024-01-01 00:00:08, 5s
-    Ready for Search         :ready, 2024-01-01 00:00:13, 0s
-
-    style check fill:#fff9c4
-    style extract fill:#fff9c4
-    style storage fill:#c8e6c9
-    style chunk fill:#c8e6c9
-    style index fill:#c8e6c9
-    style enrich fill:#bbdefb
-    style ready fill:#a5d6a7
-```
 
 **Typical Times:**
 - Simple documents (.txt, small .pdf): 5-15 seconds total
