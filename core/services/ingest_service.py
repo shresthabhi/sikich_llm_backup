@@ -57,6 +57,18 @@ class IngestService(BaseService):
         self.search_client = search_client
         self.name_list_service = name_list_service
 
+    def _patch_chunk_field(self, chunk_ids: list, field_name: str, value: str) -> None:
+        """Patch a top-level field on indexed chunks in Azure AI Search."""
+        if not self.search_client or not chunk_ids:
+            return
+        try:
+            batch = [{"id": cid, field_name: value, "@search.action": "merge"} for cid in chunk_ids]
+            for i in range(0, len(batch), 500):
+                self.search_client.upload_documents(documents=batch[i:i+500])
+            self.logger.debug(f"Patched {field_name}={value} on {len(chunk_ids)} chunks")
+        except Exception as e:
+            self.logger.warning(f"Failed to patch {field_name} field: {e}")
+
     def _patch_anonymization_field(self, chunk_ids: list, is_anonymized: str) -> None:
         """Patch the top-level 'is_anonymized' field on indexed chunks."""
         if not self.search_client or not chunk_ids:
@@ -256,13 +268,26 @@ class IngestService(BaseService):
             _cb("summary", "done", summary_text[:100] + ("..." if len(summary_text) > 100 else ""))
 
             _cb("entities", "start", "Extracting entities")
-            self._extract_and_save_entities(file_hash, "v1_gpt35_fast", file_metadata)
+            self._extract_and_save_entities(file_hash, "v2_enriched", file_metadata)
             entities = file_metadata.extracted_entities or {}
             client = entities.get("client_name") if isinstance(entities, dict) else ""
             entities_preview = f"Client: {client}" if client else "Entities extracted"
             _cb("entities", "done", entities_preview)
 
-            # 7b. Graph population (if configured, best-effort)
+            # 7b. Document classification (best-effort)
+            _cb("classify", "start", "Classifying document type")
+            self._classify_document_type(file_hash, "v1_gpt35_fast", file_metadata)
+            doc_cat = file_metadata.document_category or "Unknown"
+            _cb("classify", "done", f"Category: {doc_cat}")
+
+            # Patch document_category onto already-indexed chunks
+            if file_metadata.document_category and self.search_client:
+                try:
+                    self._patch_chunk_field(indexed_ids, "document_category", file_metadata.document_category)
+                except Exception as e:
+                    self.logger.warning(f"Failed to patch document_category on chunks: {e}")
+
+            # 7c. Graph population (if configured, best-effort)
             if self.graph_repo:
                 try:
                     _cb("graph", "start", "Populating knowledge graph")
@@ -319,6 +344,7 @@ class IngestService(BaseService):
 
         Tries progressively broader searches to find chunks belonging to the file.
         Falls back to reading from blob storage if the vector store yields nothing.
+        Always filters to original (non-anonymized) chunks to prevent placeholder leakage.
         """
         seen_ids = set()
         retrieved = []
@@ -331,7 +357,9 @@ class IngestService(BaseService):
 
         for query in queries:
             try:
-                all_chunks = self.vector_store.similarity_search(query=query, k=50)
+                all_chunks = self.vector_store.similarity_search(
+                    query=query, k=50, filters="is_anonymized eq 'false'",
+                )
                 for c in all_chunks:
                     if c.metadata.get('file_hash') == file_hash:
                         doc_id = c.metadata.get('document_id', id(c))
@@ -371,6 +399,17 @@ class IngestService(BaseService):
         self.logger.debug(f"Retrieved {len(retrieved)} chunks for {file_hash[:16]}")
         return retrieved
 
+    def _get_text_limit(self, setting_name: str, default: int) -> int:
+        """Get configurable text limit from orchestrator settings, with fallback."""
+        try:
+            orch = self.metadata_repo  # access settings via any service with orchestrator ref
+            settings = getattr(self, '_settings', None)
+            if settings:
+                return getattr(settings, setting_name, default)
+        except Exception:
+            pass
+        return default
+
     def _generate_and_save_summary(self, file_hash: str, version: str, metadata_obj: FileMetadata):
         self.logger.debug(f"Starting summary generation for {file_hash}")
         try:
@@ -382,8 +421,11 @@ class IngestService(BaseService):
             text_for_summary = " ".join([chunk.page_content for chunk in retrieved_chunks])
             fast_llm = self.llm_provider.get_llm("fast")
 
+            short_limit = self._get_text_limit("summary_short_chars", 8000)
+            long_limit = self._get_text_limit("summary_long_chars", 16000)
+
             # Short summary (3 sentences)
-            short_prompt = f"Provide a brief, 3-sentence summary of the following document content:\n\n{text_for_summary[:4000]}"
+            short_prompt = f"Provide a brief, 3-sentence summary of the following document content:\n\n{text_for_summary[:short_limit]}"
             metadata_obj.short_summary = fast_llm.invoke(short_prompt).content
 
             # Long summary (detailed paragraph)
@@ -392,7 +434,7 @@ class IngestService(BaseService):
                 "Cover the document type, parties involved, scope of work, key deliverables, "
                 "timelines, financial terms, and any notable conditions. "
                 "Write 2-3 paragraphs.\n\n"
-                f"{text_for_summary[:6000]}"
+                f"{text_for_summary[:long_limit]}"
             )
             metadata_obj.long_summary = fast_llm.invoke(long_prompt).content
 
@@ -410,7 +452,26 @@ class IngestService(BaseService):
                 return
 
             text_for_extraction = " ".join([chunk.page_content for chunk in retrieved_chunks])
-            entity_prompt = f"From the following document content, extract key entities as a valid JSON object with keys for 'client_name', 'project_name', 'technologies', 'total_value', and 'effective_date'. If a value is not found, use null.\n\nContent:\n{text_for_extraction[:8000]}\n\nJSON Output:"
+            entity_limit = self._get_text_limit("entity_extraction_chars", 20000)
+
+            entity_prompt = (
+                "From the following document content, extract key entities as a valid JSON object with these keys:\n"
+                "- client_name: The END CLIENT (law firm or company receiving services). "
+                "IMPORTANT: Filevine, Litify, Actionstep, Neos, CasePeer are technology VENDORS, not clients. "
+                "The client is usually named 'Client XXX' or is the law firm / company the SOW is ultimately serving. "
+                f"The filename is: \"{metadata_obj.original_filename}\" — use it as a hint.\n"
+                "- project_name: Name or description of the project/engagement\n"
+                "- technologies: Technologies or products mentioned (comma-separated)\n"
+                "- total_value: Total contract or project value (e.g., \"$52,550.00\")\n"
+                "- effective_date: Contract start or effective date\n"
+                "- billing_rates: Hourly rates by role as a JSON object (e.g., {\"Senior Director\": \"$325/hr\", \"Consultant\": \"$235/hr\"})\n"
+                "- billing_type: One of \"Fixed Price\", \"Time and Materials\", or \"Hybrid\"\n"
+                "- key_deliverables: Main deliverables or services (comma-separated)\n"
+                "- project_duration: Estimated project duration\n"
+                "- payment_terms: Payment schedule or invoicing terms\n\n"
+                "If a value is not found, use null.\n\n"
+                f"Content:\n{text_for_extraction[:entity_limit]}\n\nJSON Output:"
+            )
 
             fast_llm = self.llm_provider.get_llm("fast")
             response = fast_llm.invoke(entity_prompt).content
@@ -429,6 +490,58 @@ class IngestService(BaseService):
             self.logger.info(f"Successfully extracted entities for {file_hash}")
         except Exception as e:
             self.logger.error(f"Failed to extract entities for {file_hash}: {e}", exc_info=True)
+
+    def _classify_document_type(self, file_hash: str, version: str, metadata_obj: FileMetadata):
+        """Classify the document into a semantic category (SOW, MSA, Meeting Notes, etc.)."""
+        self.logger.debug(f"Starting document classification for {file_hash}")
+        try:
+            retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
+            if not retrieved_chunks:
+                self.logger.warning(f"Cannot classify document: no chunks for {file_hash}.")
+                return
+
+            text = " ".join([chunk.page_content for chunk in retrieved_chunks])
+            classify_prompt = (
+                "Classify this document into exactly ONE of the following categories:\n"
+                "- SOW (Statement of Work — scope, deliverables, pricing, timelines)\n"
+                "- MSA (Master Service Agreement — legal terms, conditions, general agreement)\n"
+                "- Change Order (amendments or additions to an existing SOW)\n"
+                "- Meeting Notes (meeting minutes, action items, discussion summaries)\n"
+                "- NDA (Non-Disclosure Agreement)\n"
+                "- Proposal (sales proposal, pitch, estimate)\n"
+                "- Invoice (billing, payment request)\n"
+                "- Data Map (data mapping, field mapping, migration mapping)\n"
+                "- Risk Register (risk assessment, risk log)\n"
+                "- Training Material (guides, manuals, training docs)\n"
+                "- Other\n\n"
+                f"Document content:\n{text[:6000]}\n\n"
+                "Respond with ONLY the category name (e.g., \"SOW\"), nothing else."
+            )
+
+            fast_llm = self.llm_provider.get_llm("fast")
+            response = fast_llm.invoke(classify_prompt).content.strip()
+
+            # Normalize: extract just the category keyword
+            valid_categories = {
+                "SOW", "MSA", "Change Order", "Meeting Notes", "NDA",
+                "Proposal", "Invoice", "Data Map", "Risk Register",
+                "Training Material", "Other"
+            }
+            category = response.split("(")[0].strip().strip('"').strip("'")
+            if category not in valid_categories:
+                # Try matching prefix
+                for vc in valid_categories:
+                    if category.upper().startswith(vc.upper()):
+                        category = vc
+                        break
+                else:
+                    category = "Other"
+
+            metadata_obj.document_category = category
+            metadata_obj.processing_versions["classification"] = version
+            self.logger.info(f"Classified {file_hash} as '{category}'")
+        except Exception as e:
+            self.logger.error(f"Failed to classify document {file_hash}: {e}", exc_info=True)
 
     def _populate_graph(self, file_hash: str, version: str, metadata_obj: FileMetadata):
         """Create graph vertices and edges from extracted entities.
@@ -633,6 +746,7 @@ class IngestService(BaseService):
                     "file_hash": file_hash,
                     "original_filename": filename,
                     "upload_timestamp": metadata_obj.upload_timestamp,
+                    "is_anonymized": "false",
                 })
                 new_chunk_ids.append(doc_id)
 
@@ -641,9 +755,12 @@ class IngestService(BaseService):
             chunk_overlap = getattr(self.text_splitter, "chunk_overlap", 150)
             chunker = SmartChunker(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
             chunks = chunker.split_documents(documents)
+            for chunk in chunks:
+                chunk.metadata["is_anonymized"] = "false"
 
-            # 6. Re-index
-            self.vector_store.add_documents(chunks)
+            # 6. Re-index and patch top-level is_anonymized field
+            indexed_ids = self.vector_store.add_documents(chunks)
+            self._patch_anonymization_field(indexed_ids, "false")
 
             # 7. Update metadata in place
             metadata_obj.chunk_ids = new_chunk_ids

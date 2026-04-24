@@ -118,6 +118,8 @@ uvicorn[standard]>=0.32.0
 python-multipart>=0.0.12
 # Azure Cosmos DB Gremlin (Graph) support
 gremlinpython>=3.7.0
+# Azure AI Document Intelligence (table-aware PDF extraction)
+azure-ai-documentintelligence>=1.0.0
 # Optional: Cohere reranker (used only if COHERE_API_KEY is set)
 cohere>=5.0.0
 # Anonymization pipeline

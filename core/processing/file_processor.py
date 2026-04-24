@@ -18,9 +18,15 @@ class MultiFormatProcessor:
         'image': ['.png', '.jpg', '.jpeg', '.tiff', '.bmp']
     }
 
-    def __init__(self):
-        """Initialize file processor"""
-        pass
+    def __init__(self, doc_intelligence_loader=None):
+        """Initialize file processor.
+
+        Args:
+            doc_intelligence_loader: Optional DocIntelligenceLoader instance
+                for table-aware PDF extraction. If None, falls back to
+                legacy loaders (UnstructuredFileLoader → PyPDFLoader → OCR).
+        """
+        self.doc_intelligence_loader = doc_intelligence_loader
 
     def detect_file_type(self, filename: str, file_bytes: bytes = None) -> str:
         """
@@ -93,7 +99,13 @@ class MultiFormatProcessor:
 
     def _load_pdf(self, file_path: str) -> List[Document]:
         """
-        Load PDF document
+        Load PDF document with table-aware extraction.
+
+        Priority chain:
+          1. Azure AI Document Intelligence (markdown output, preserves tables)
+          2. UnstructuredFileLoader (legacy fallback)
+          3. PyPDFLoader (secondary fallback)
+          4. OCR via pytesseract (last resort for scanned docs)
 
         Args:
             file_path: Path to PDF file
@@ -101,21 +113,43 @@ class MultiFormatProcessor:
         Returns:
             List of Document objects
         """
+        # Stage 1: Azure Document Intelligence (table-aware, markdown output)
+        if self.doc_intelligence_loader:
+            result = self.doc_intelligence_loader.load_pdf(file_path)
+            if result:
+                return result
+
+        # Stage 2-3: Legacy text extraction
+        documents = None
         try:
-            # Try UnstructuredLoader first
             from langchain_community.document_loaders import UnstructuredFileLoader
             loader = UnstructuredFileLoader(file_path)
             documents = loader.load()
-            return documents
         except Exception:
-            # Fallback to PyPDFLoader
             try:
                 from langchain_community.document_loaders import PyPDFLoader
                 loader = PyPDFLoader(file_path)
                 documents = loader.load()
-                return documents
-            except Exception as e2:
-                raise Exception(f"Failed to load PDF: {e2}")
+            except Exception:
+                documents = []
+
+        # Stage 4: OCR fallback if text extraction yields too little
+        file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+        try:
+            from .ocr import needs_ocr, ocr_pdf
+            if needs_ocr(documents or [], file_size):
+                ocr_docs = ocr_pdf(file_path)
+                if ocr_docs:
+                    return ocr_docs
+        except ImportError:
+            pass  # pdf2image / pytesseract not installed — skip OCR
+        except Exception:
+            pass  # OCR failed — return whatever we got from normal extraction
+
+        if not documents:
+            raise Exception(f"Failed to load PDF: no text extracted and OCR unavailable")
+
+        return documents
 
     def _load_word(self, file_path: str) -> List[Document]:
         """

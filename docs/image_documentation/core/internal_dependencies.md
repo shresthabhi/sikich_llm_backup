@@ -3,7 +3,7 @@
 
 # Core Layer: Internal Dependency Graph
 
-This diagram illustrates the internal dependencies between the primary modules and layers within the `core` directory. It shows how the services, repositories, and other components are wired together. The `retrieval` package and the new processing modules introduced in 2026-02-18 are included.
+This diagram illustrates the internal dependencies between the primary modules and layers within the `core` directory.
 
 ```mermaid
 graph TD
@@ -12,12 +12,15 @@ graph TD
     end
 
     subgraph Services
-        direction LR
+        direction TB
         IS(IngestService)
         QS(QueryService)
         FS(FileService)
         RS(ReprocessingService)
         DS(DocumentService)
+        TS(TemplateService)
+        NLS(NameListService)
+        JHS(JobHistoryService)
     end
 
     subgraph Repositories
@@ -25,14 +28,20 @@ graph TD
         MR(MetadataRepository)
         BR(BlobRepository)
         GR(GraphRepository)
+        TR(TemplateRepository)
     end
 
     subgraph Processing
-        direction LR
-        Proc(file_processor.py)
+        direction TB
+        Proc(file_processor.py\nMultiFormatProcessor)
         Dedup(deduplication.py)
         SC(chunker.py\nSmartChunker)
         GE(graph_extractor.py\nDynamicGraphExtractor)
+        DI(doc_intelligence.py\nDocIntelligenceLoader)
+        OCR(ocr.py\nOCRProcessor)
+        ED(entity_detector.py\nEntityDetectionPipeline)
+        Anon(anonymizer_v2.py\nAnonymizationServiceV2)
+        QC(query_classifier.py\nQueryClassifier)
     end
 
     subgraph Retrieval
@@ -49,10 +58,12 @@ graph TD
     subgraph Agent
         AgentEx(agent/agent_executor.py)
         Tools(agent/tools.py)
+        Prompts(agent/prompts.py)
     end
 
     subgraph DocGen
         DocGenM(document_generation)
+        TA(template_analyzer.py)
     end
 
     subgraph Config
@@ -61,6 +72,7 @@ graph TD
 
     subgraph AzureSDK
         SrchClient(SearchClient\nraw Azure SDK)
+        TableClient(TableServiceClient)
     end
 
     %% Orchestrator initializes everything
@@ -69,105 +81,129 @@ graph TD
     O -->|initializes| FS
     O -->|initializes| RS
     O -->|initializes| DS
+    O -->|initializes| TS
+    O -->|initializes| NLS
+    O -->|initializes| JHS
     O -->|builds| AR
-    O -->|creates as text_splitter| SC
-    O -->|creates as search_client| SrchClient
+    O -->|creates| SC
+    O -->|creates| SrchClient
 
     %% Service to Repository dependencies
     IS -->|uses| MR
     IS -->|uses| BR
     IS -->|uses| GR
-
+    
     QS -->|uses| MR
     QS -->|uses| BR
-
+    
     FS -->|uses| MR
     FS -->|uses| BR
     FS -->|uses| GR
 
     RS -->|uses| MR
+    RS -->|calls| IS
+    
     DS -->|uses| MR
+    DS -->|uses| DocGenM
+    
+    TS -->|uses| TR
+    TS -->|uses| BR
+    TS -->|uses| TA
+    TS -->|uses| LLMP
+    
+    NLS -->|uses| TableClient
+    NLS -->|uses| Anon
+    NLS -->|uses| BR
+    NLS -->|uses| MR
+    NLS -->|uses| Proc
+    NLS -->|uses| LLMP
+    
+    JHS -->|uses| TableClient
 
-    %% Cross-Service dependencies
-    RS -->|calls enrichment methods on| IS
-    QS -->|initializes| AgentEx
-
-    %% IngestService — new dependencies
+    %% IngestService dependencies
     IS -->|uses| Proc
     IS -->|uses| Dedup
     IS -->|uses| SC
-    IS -->|uses raw SDK via| SrchClient
-    IS -->|creates lazily| GE
-    IS -->|uses for embeddings & enrichment| LLMP
+    IS -->|uses| SrchClient
+    IS -->|uses| GE
+    IS -->|uses| LLMP
+    IS -->|uses| NLS
 
-    %% QueryService — new retrieval dependency
-    QS -->|uses via _retrieve()| AR
-    QS -->|uses for generation| LLMP
+    %% Processing internal
+    Proc -->|uses| DI
+    Proc -->|uses| OCR
+    Anon -->|uses| ED
+    
+    %% QueryService dependencies
+    QS -->|uses| AR
+    QS -->|uses| LLMP
+    QS -->|initializes| AgentEx
 
-    %% Retrieval pipeline internal
-    AR -->|optional| QR
-    AR -->|optional| RR
-    QR -->|uses| LLMP
-    RR -->|uses| LLMP
+    %% Retrieval pipeline
+    AR --> QR
+    AR --> RR
+    QR --> LLMP
+    RR --> LLMP
 
-    %% DynamicGraphExtractor
-    GE -->|upserts into| GR
-    GE -->|uses| LLMP
+    %% Agent logic
+    AgentEx --> Tools
+    AgentEx --> Prompts
+    AgentEx --> LLMP
+    Tools -->|uses via Orchestrator| AR
+    Tools -->|uses| SrchClient
 
-    %% Agent tools access orchestrator
-    Tools -->|uses via get_orchestrator()| AR
-    Tools -->|reads H1/H2/H3 via| SrchClient
+    %% Template Analysis
+    TA --> LLMP
 
-    DS -->|uses| DocGenM
-
-    AgentEx -->|uses tools defined in| Tools
-    AgentEx -->|uses| LLMP
-
-    %% Common dependencies
-    O --> Conf
+    %% Common
     IS --> Conf
     QS --> Conf
     FS --> Conf
     RS --> Conf
     DS --> Conf
+    TS --> Conf
+    NLS --> Conf
+    JHS --> Conf
     LLMP --> Conf
 
     %% Style definitions
     style O fill:#ffe8d1,stroke:#333,stroke-width:2px
     classDef service fill:#ffe8d1,stroke:#a76f2e,stroke-width:2px,color:#000
-    class IS,QS,FS,RS,DS service
+    class IS,QS,FS,RS,DS,TS,NLS,JHS service
 
     classDef repo fill:#e0e0e0,stroke:#333,stroke-width:1px
-    class MR,BR,GR repo
+    class MR,BR,GR,TR repo
 
     classDef retrieval fill:#d4edda,stroke:#28a745,stroke-width:1px
     class AR,QR,RR retrieval
 
     classDef processing fill:#fff3cd,stroke:#856404,stroke-width:1px
-    class Proc,Dedup,SC,GE processing
+    class Proc,Dedup,SC,GE,DI,OCR,ED,Anon,QC processing
 
     classDef other fill:#f5f5f5,stroke:#555,stroke-width:1px,stroke-dasharray: 5 5
-    class LLMP,AgentEx,Tools,DocGenM,Conf,SrchClient other
+    class LLMP,AgentEx,Tools,DocGenM,Conf,SrchClient,TableClient,Prompts,TA other
 ```
 
 ### Dependency Flow Description
 
-1. **Orchestrator as the Hub**: `orchestrator.py` acts as the central initializer. It reads settings from `config/settings.py`, instantiates all repositories and services, builds the `AdvancedRetriever`, creates the `SmartChunker` as `text_splitter`, and constructs the raw `SearchClient`. It is responsible for dependency injection, passing all components into the services that need them.
+1. **Orchestrator as the Hub**: `orchestrator.py` acts as the central initializer. It instantiates all repositories and services, builds the `AdvancedRetriever`, and sets up the shared `LLMProvider`.
 
-2. **Services Layer**: This is the primary business logic layer.
-    - **`IngestService`**: The most complex service. Depends on `MetadataRepository` and `BlobRepository` for storage, `GraphRepository` for graph updates, `SmartChunker` for structure-aware chunking, the raw `SearchClient` for chunk deletion during re-chunking, `DynamicGraphExtractor` (created lazily) for dynamic graph population, and `LLMProvider` for embeddings and enrichments.
-    - **`QueryService`**: Depends on repositories, `LLMProvider` for answer generation, and `AdvancedRetriever` for the retrieval pipeline. It also has a unique dependency on the `agent` module to run complex multi-step queries.
-    - **`FileService`**: Depends on all three repositories (metadata for listing, blob for deletion, graph for graph node cleanup).
-    - **`ReprocessingService`**: A meta-service that depends on `MetadataRepository` to find files to process and calls enrichment methods on `IngestService` to do the actual work.
-    - **`DocumentService`**: Depends on `MetadataRepository` to save generated file metadata and the `document_generation` module to create DOCX files.
+2. **Services Layer (Expanded)**:
+    - **`IngestService`**: Orchestrates file ingestion. Now uses `NameListService` for automatic entity discovery during upload and supports Document Intelligence/OCR via the updated `MultiFormatProcessor`.
+    - **`TemplateService`**: **NEW** Manages the lifecycle of document templates. Uses `TemplateRepository` for metadata and `TemplateAnalyzer` (LLM-based) to extract variables.
+    - **`NameListService`**: **NEW** Handles the "Human-in-the-loop" anonymization workflow. Uses `AnonymizationServiceV2` for detection/redaction and persists candidate/approved lists in Azure Table Storage.
+    - **`JobHistoryService`**: **NEW** Provides persistent tracking of background operations (like bulk anonymization) using Azure Table Storage.
 
-3. **Retrieval Layer** (new): `AdvancedRetriever` orchestrates `QueryRewriter` (optional) and `LLMReranker`/`CohereReranker` (optional). Both `QueryService._retrieve()` and the agent's `search_documents` tool access `AdvancedRetriever`. `QueryRewriter` and `LLMReranker` both use `LLMProvider` for their LLM calls.
+3. **Processing Layer (Updated)**:
+    - **`MultiFormatProcessor`**: Now integrates `DocIntelligenceLoader` for high-fidelity extraction and `OCRProcessor` for scanned documents.
+    - **`AnonymizationServiceV2`**: Uses an `EntityDetectionPipeline` (SpaCy + Regex + LLM) to identify sensitive information.
+    - **`SmartChunker`**: Provides structure-aware chunking, propagating hierarchy metadata (H1-H3) to all downstream chunks.
 
-4. **Processing Layer** (updated): `SmartChunker` is now the canonical text splitter, used by `IngestService` during ingestion and directly by `_rechunk_and_reindex()`. `DynamicGraphExtractor` is created lazily inside `_extract_dynamic_graph()` and requires both `LLMProvider` and `GraphRepository`.
+4. **Retrieval Layer**: `AdvancedRetriever` provides a unified interface for hybrid search, query rewriting, and re-ranking. It is used by both `QueryService` and the agentic `Tools`.
 
-5. **Repositories Layer**: The data access layer, abstracting the underlying Azure storage. Each repository handles communication with a specific data source (Table Storage, Blob Storage, Cosmos DB). The raw `SearchClient` (Azure SDK) is a separate client used only for index-level bulk operations (chunk scanning and deletion).
+5. **Repositories Layer**: Includes the new `TemplateRepository` for managing Word/Excel templates. All repositories abstract Azure-specific storage (Blob, Table, Search, Cosmos DB).
 
-6. **Agent Tools** (updated): `tools.py` now accesses `AdvancedRetriever` via `orchestrator.advanced_retriever` in `search_documents`, and accesses `SearchClient` via `orchestrator.search_client` in `extract_document_structure` (Strategy A).
+6. **Agent & Tools**: The LangGraph agent executor uses `Prompts` and `Tools`. Tools interact back with the `Orchestrator` to access retrieval and search capabilities.
 
 ***
 [< Back to Documentation Hub](../../documentation_guide.md) | [< Back to Core Overview](./directory_map.md)

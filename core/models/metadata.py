@@ -41,6 +41,9 @@ class FileMetadata(BaseModel):
     anonymized_chunk_ids: List[str] = Field(default_factory=list)
     anonymization_stats: Dict[str, Any] = Field(default_factory=dict)
 
+    # --- Document classification ---------------------------------------------
+    document_category: str = ""  # SOW, MSA, Meeting Notes, NDA, Change Order, etc.
+
     # --- Generated-document fields -----------------------------------------
     document_id: str = ""
     template_id: str = ""
@@ -83,6 +86,8 @@ class FileMetadata(BaseModel):
             "anonymized_blob_name": self.anonymized_blob_name,
             "anonymized_chunk_ids": json.dumps(self.anonymized_chunk_ids),
             "anonymization_stats": json.dumps(self.anonymization_stats),
+            # Document classification
+            "document_category": self.document_category,
             # Generated-document fields
             "document_id": self.document_id,
             "template_id": self.template_id,
@@ -131,6 +136,7 @@ class FileMetadata(BaseModel):
             anonymized_blob_name=entity.get("anonymized_blob_name", ""),
             anonymized_chunk_ids=_safe_json_loads(entity.get("anonymized_chunk_ids"), []),
             anonymization_stats=_safe_json_loads(entity.get("anonymization_stats"), {}),
+            document_category=entity.get("document_category", ""),
             document_id=entity.get("document_id", ""),
             template_id=entity.get("template_id", ""),
             generation_date=entity.get("generation_date", ""),

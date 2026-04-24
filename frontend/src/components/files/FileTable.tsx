@@ -178,7 +178,7 @@ export default function FileTable({
   const allSelected = items.length > 0 && items.every((f) => selectedHashes.has(f.file_hash));
 
   // Column count changes based on dev mode (for detail row colspan)
-  const colCount = devMode ? 9 : 8;
+  const colCount = devMode ? 10 : 9;
 
   if (isLoading) {
     return (
@@ -212,6 +212,7 @@ export default function FileTable({
               </th>
               <th className="px-4 py-3">Filename</th>
               <th className="px-4 py-3 w-20">Type</th>
+              <th className="px-4 py-3 w-28">Category</th>
               <th className="px-4 py-3 w-24">Size</th>
               <th className="px-4 py-3 w-24">Status</th>
               {devMode && <th className="px-4 py-3 w-24">Enriched</th>}
@@ -249,6 +250,15 @@ export default function FileTable({
                   </td>
                   <td className="px-4 py-3 text-gray-500 uppercase">
                     {f.file_type ?? "--"}
+                  </td>
+                  <td className="px-4 py-3">
+                    {f.document_category ? (
+                      <Badge color={f.document_category === "SOW" ? "blue" : f.document_category === "MSA" ? "green" : "gray"}>
+                        {f.document_category}
+                      </Badge>
+                    ) : (
+                      <span className="text-gray-400 text-xs italic">--</span>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-gray-500">
                     {formatSize(f.file_size)}

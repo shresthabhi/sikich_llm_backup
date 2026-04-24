@@ -3,7 +3,7 @@
 
 # Core Deep Dive: `processing`
 
-This document provides a detailed breakdown of the `core/processing` directory.
+This document provides a detailed breakdown of the `core/processing` directory, which handles file transformation and enrichment.
 
 ### Tree Diagram
 
@@ -13,15 +13,20 @@ graph TD
         direction LR
         D["deduplication.py"]
         FP["file_processor.py"]
-        SC["chunker.py\n(NEW)"]
-        GE["graph_extractor.py\n(NEW)"]
+        SC["chunker.py"]
+        GE["graph_extractor.py"]
+        DI["doc_intelligence.py\n(NEW)"]
+        OCR["ocr.py\n(NEW)"]
+        ED["entity_detector.py\n(NEW)"]
+        Anon["anonymizer_v2.py\n(NEW)"]
+        PPT["pptx_analyzer.py\n(NEW)"]
     end;
     style subgraph_0 fill:#ffe8d1,stroke:#333
 ```
 
 ### Architectural Role
 
-The `processing` directory contains the logic for handling the initial, raw processing of incoming files. Its architectural role is to transform unstructured, user-provided files into a structured, enrichable format that the rest of the system can work with. It sits at the beginning of the ingestion pipeline and is responsible for four key functions: ensuring data uniqueness (deduplication), handling the complexity of multiple file formats (file processing), producing structure-aware document chunks (smart chunking), and extracting dynamic knowledge graph entities from chunk text (graph extraction). This isolates the "messy" work of file handling and NLP, providing a clean stream of text, metadata, and graph data to downstream services.
+The `processing` directory transforms unstructured files into structured, indexed, and enriched data. It handles deduplication, multi-format loading (including high-fidelity PDF parsing and OCR fallbacks), structure-aware chunking, knowledge graph extraction, and sensitive entity detection for anonymization.
 
 ---
 
@@ -29,10 +34,15 @@ The `processing` directory contains the logic for handling the initial, raw proc
 
 | File | Role |
 | :--- | :--- |
-| **`deduplication.py`** | Contains the `DeduplicationService`. Its sole responsibility is to prevent duplicate files from being processed. It calculates a SHA-256 hash of file contents and checks if that hash already exists in `MetadataRepository`. It provides a clear "is duplicate?" check before any expensive processing or storage operations are performed. |
-| **`file_processor.py`** | Contains the `MultiFormatProcessor` class. This crucial component abstracts the complexity of handling different document types (PDF, DOCX, PPTX, etc.). It uses `unstructured` and other tools to detect a file's type, extract its text content, and potentially convert unsupported formats. It provides a single `load_document` method that `IngestService` can call without knowing the specifics of the file format. |
-| **`chunker.py`** | **NEW** — Contains `SmartChunker`, a two-stage chunker that replaces the plain `RecursiveCharacterTextSplitter`. Stage 1 uses `MarkdownHeaderTextSplitter` to split on `#`, `##`, `###` boundaries, propagating header text as `H1`, `H2`, `H3` metadata keys on each chunk. Stage 2 applies `RecursiveCharacterTextSplitter` to any chunk that is still larger than `chunk_size`. If no headers are found, Stage 2 is applied to the full document. The interface is identical to `RecursiveCharacterTextSplitter.split_documents()` — a drop-in replacement. |
-| **`graph_extractor.py`** | **NEW** — Contains `DynamicGraphExtractor`. For each document chunk it calls the fast LLM to extract a JSON list of named entities and relationships. It deduplicates entities across chunks using consistent node IDs, then upserts vertices and edges into the Cosmos DB Gremlin graph via `GraphRepository`. Each extracted entity gets a `MENTIONED_IN` edge to the Document vertex, linking the dynamic layer to the structured layer created by `_populate_graph()`. |
+| **`deduplication.py`** | `DeduplicationService`: Calculates SHA-256 hashes to prevent processing duplicate files. |
+| **`file_processor.py`** | `MultiFormatProcessor`: Unified interface for loading PDF, DOCX, and PPTX. Integrates `DocIntelligenceLoader` and `OCRProcessor`. |
+| **`doc_intelligence.py`** | **NEW** — `DocIntelligenceLoader`: High-fidelity extraction using Azure AI Document Intelligence. Converts HTML tables to Markdown. |
+| **`ocr.py`** | **NEW** — `OCRProcessor`: Fallback for scanned documents using `pytesseract` and `pdf2image`. |
+| **`chunker.py`** | `SmartChunker`: Two-stage chunking (Header-based + Recursive character). Protects Markdown tables and propagates H1-H3 metadata. |
+| **`graph_extractor.py`** | `DynamicGraphExtractor`: LLM-driven entity/relationship extraction from chunks into Cosmos Gremlin. |
+| **`entity_detector.py`** | **NEW** — `EntityDetectionPipeline`: Multi-stage detection (Regex + NER + LLM) for PII and business entities. |
+| **`anonymizer_v2.py`** | **NEW** — `AnonymizerV2`: Redacts documents by replacing approved entities with consistent opaque IDs (e.g. `[ENTITY_001]`). |
+| **`pptx_analyzer.py`** | **NEW** — `PPTXAnalyzer`: Specialized logic for extracting slide structure and speaker notes from PowerPoint files. |
 
 ---
 
@@ -96,7 +106,7 @@ flowchart TD
 ### Technical Notes
 
 - `strip_headers=False` is passed to `MarkdownHeaderTextSplitter`, meaning header text is kept inside the chunk body as well as being written to metadata. This gives the LLM the header context inline.
-- The processing version stamp written by `IngestService` is `"v2_smart_headers"`. Documents processed with the old plain `RecursiveCharacterTextSplitter` carry `"v1_markdown_headers"` (a historical misnomer). Reprocess with `target_version="v2_smart_headers"` to upgrade them.
+- The processing version stamp written by `IngestService` is `"v2_smart_headers"`. Documents processed with the old plain `RecursiveCharacterTextSplitter` carry `"v1_markdown_headers"`.
 
 ---
 
@@ -148,29 +158,20 @@ flowchart TD
     S --> T
 ```
 
-### Key Variables
-
-| Name | Type | Default | Purpose |
-| :--- | :--- | :--- | :--- |
-| `EXTRACTION_PROMPT` | `str` | — | Instructs the LLM to return a JSON object with `entities` and `relationships` arrays. |
-| Entity `label` values | `str` | — | `Person`, `Organization`, `Project`, `Technology`, `Location`, `Concept`, `Product`, `Date`, `Value` |
-| Relationship `type` values | `str` | — | `WORKS_FOR`, `LOCATED_IN`, `PART_OF`, `USES`, `INVOLVES`, `RELATED_TO`, `REQUIRES`, `BELONGS_TO` |
-| `MENTIONED_IN` | edge type | — | Links every extracted entity vertex back to the Document vertex for the source document. |
-
 ### Technical Notes
 
 - Chunk text is capped at 1500 characters before being sent to the LLM to stay within token budget and control cost.
 - Entity IDs follow the convention `{label_lowercase}_{normalized_name}` (e.g., `person_john_smith`), enabling cross-chunk deduplication.
-- The extractor is gated by `self.graph_repo` — it is never called if the graph is not configured. `IngestService._extract_dynamic_graph()` wraps the call in `try/except` so failures never break the ingestion pipeline.
+- The extractor is gated by `self.graph_repo` — it is never called if the graph is not configured.
 
 ---
 
 ## Related Documentation
 
 - [Core Directory Map](./directory_map.md)
-- [IngestService Logic](./logic_ingest_service.md) — shows where `SmartChunker` and `DynamicGraphExtractor` are called in the pipeline
-- [Orchestrator Logic](./logic_orchestrator.md) — shows how `SmartChunker` is wired as `self.text_splitter`
-- [Reprocessing Flow](../use-cases/reprocessing_flow.md) — how to trigger re-chunking or dynamic graph extraction on existing documents
+- [Doc Intelligence & OCR](./deep_dive_doc_intelligence.md) — detail on PDF processing fallbacks.
+- [Anonymization Pipeline](./deep_dive_anonymization.md) — detail on entity detection and redaction.
+- [IngestService Logic](./logic_ingest_service.md) — where these processors are called in the pipeline.
 
 ***
 [< Back to Documentation Hub](../../documentation_guide.md) | [< Back to Core Overview](./directory_map.md)

@@ -79,8 +79,9 @@ class EnhancedAzureRAGOrchestrator:
             credential=AzureKeyCredential(self.settings.azure_search_key),
         )
 
-        # Ensure 'is_anonymized' filterable field exists in the search index
+        # Ensure filterable fields exist in the search index
         self._ensure_anonymization_index_field()
+        self._ensure_document_category_index_field()
 
         # Initialize blob storage client
         self.blob_service = BlobServiceClient.from_connection_string(
@@ -93,7 +94,19 @@ class EnhancedAzureRAGOrchestrator:
             connection_string=self.settings.azure_storage_connection_string,
             table_name=self.settings.azure_metadata_table_name
         )
-        self.file_processor = MultiFormatProcessor()
+        # Initialize Document Intelligence loader (optional — for table-aware PDF extraction)
+        doc_intelligence_loader = None
+        if self.settings.doc_intelligence_enabled:
+            from .processing.doc_intelligence import DocIntelligenceLoader
+            doc_intelligence_loader = DocIntelligenceLoader(
+                endpoint=self.settings.azure_doc_intelligence_endpoint,
+                key=self.settings.azure_doc_intelligence_key,
+            )
+            self.logger.info("Azure Document Intelligence loader initialized")
+
+        self.file_processor = MultiFormatProcessor(
+            doc_intelligence_loader=doc_intelligence_loader,
+        )
         self.dedup_service = DeduplicationService(self.metadata_manager)
 
         # Initialize anonymization v2 (human-in-the-loop with entity detection pipeline)
@@ -154,6 +167,7 @@ class EnhancedAzureRAGOrchestrator:
             graph_repo=self.graph_repo,
             search_client=self.search_client,
         )
+        self.ingest_service._settings = self.settings
 
         self.query_service = QueryService(
             vector_store=self.vector_store,
@@ -201,6 +215,31 @@ class EnhancedAzureRAGOrchestrator:
                 template_manager=None,
                 document_generator=None
             )
+
+        # Initialize Template Service (upload / analyse / chat-fill / generate)
+        self.template_service = None
+        try:
+            from .document_generation.template_analyzer import TemplateAnalyzer
+            from .repositories.template_repository import TemplateRepository
+            from .services.template_service import TemplateService
+
+            template_repo = TemplateRepository(
+                connection_string=self.settings.azure_storage_connection_string,
+                table_name=self.settings.docgen_templates_table,
+            )
+            template_analyzer = TemplateAnalyzer(
+                llm=self.llm_provider.get_llm("smart"),
+            )
+            self.template_service = TemplateService(
+                template_repo=template_repo,
+                analyzer=template_analyzer,
+                blob_repo=self.blob_repo,
+                llm=self.llm_provider.get_llm("smart"),
+                fast_llm=self.llm_provider.get_llm("fast"),
+            )
+            self.logger.info("Template Service initialized")
+        except Exception as e:
+            self.logger.warning(f"Failed to initialize Template Service: {e}")
 
         # Initialize Anonymization V2 (human-in-the-loop entity detection + redaction)
         try:
@@ -287,6 +326,29 @@ class EnhancedAzureRAGOrchestrator:
                 self.logger.debug("'is_anonymized' field already exists in search index")
         except Exception as e:
             self.logger.warning(f"Could not ensure 'is_anonymized' index field: {e}")
+
+    def _ensure_document_category_index_field(self) -> None:
+        """Add 'document_category' filterable field to the Azure AI Search index if missing."""
+        try:
+            index_client = SearchIndexClient(
+                endpoint=self.settings.azure_search_endpoint,
+                credential=AzureKeyCredential(self.settings.azure_search_key),
+            )
+            index = index_client.get_index(self.settings.azure_search_index_name)
+            existing_names = {f.name for f in index.fields}
+            if "document_category" not in existing_names:
+                index.fields.append(SearchField(
+                    name="document_category",
+                    type=SearchFieldDataType.String,
+                    filterable=True,
+                    searchable=False,
+                ))
+                index_client.create_or_update_index(index)
+                self.logger.info("Added 'document_category' field to search index")
+            else:
+                self.logger.debug("'document_category' field already exists in search index")
+        except Exception as e:
+            self.logger.warning(f"Could not ensure 'document_category' index field: {e}")
 
     def _build_advanced_retriever(self) -> AdvancedRetriever:
         """Build the AdvancedRetriever based on current settings."""

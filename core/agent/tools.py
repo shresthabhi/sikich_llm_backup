@@ -12,9 +12,10 @@ from langchain_core.tools import tool
 class SearchDocsInput(BaseModel):
     """Input schema for search_documents tool"""
     query: str = Field(description="The search query to find relevant documents")
-    k: int = Field(default=5, description="Number of results to return (1-20)", ge=1, le=20)
+    k: int = Field(default=10, description="Number of results to return (1-50)", ge=1, le=50)
     file_filter: Optional[str] = Field(default=None, description="Optional filename filter to search within specific files")
-    exhaustive: bool = Field(default=False, description="Set to True for 'list all' or 'what have we done' queries — overrides k to 20 to maximize coverage")
+    exhaustive: bool = Field(default=False, description="Set to True for 'list all' or 'what have we done' queries — overrides k to 40 to maximize coverage")
+    doc_category: Optional[str] = Field(default=None, description="Filter by document category: SOW, MSA, Change Order, Meeting Notes, NDA, Proposal, Invoice, Data Map, Risk Register, Training Material")
 
 
 class ListFilesInput(BaseModel):
@@ -229,7 +230,7 @@ def _anon_search(query: str, k: int, file_filter: str = None):
 # =============================================================================
 
 @tool(args_schema=SearchDocsInput)
-def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None, exhaustive: bool = False) -> Dict[str, Any]:
+def search_documents(query: str, k: int = 10, file_filter: Optional[str] = None, exhaustive: bool = False, doc_category: Optional[str] = None) -> Dict[str, Any]:
     """
     Search through indexed documents using semantic similarity.
 
@@ -237,18 +238,21 @@ def search_documents(query: str, k: int = 3, file_filter: Optional[str] = None, 
     Returns the most relevant document chunks with their sources.
 
     For "list all" / "what have we done" / coverage queries, set exhaustive=True
-    to override k and return up to 20 results for maximum coverage.
+    to override k and return up to 40 results for maximum coverage.
+
+    Use doc_category to filter by document type (SOW, MSA, Meeting Notes, etc.).
     """
     orchestrator = get_orchestrator()
     anonymized_only = _is_anonymized_mode()
 
     # exhaustive mode overrides k for maximum coverage
-    effective_k = 20 if exhaustive else k
+    effective_k = 40 if exhaustive else k
 
     # Use advanced retriever if available (hybrid search + optional reranking)
     if hasattr(orchestrator, 'advanced_retriever') and orchestrator.advanced_retriever:
         docs = orchestrator.advanced_retriever.retrieve(
             query, k=effective_k, file_filter=file_filter, anonymized_only=anonymized_only,
+            doc_category=doc_category,
         )
         file_filter = None  # already applied inside retrieve()
     elif anonymized_only:

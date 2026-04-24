@@ -85,6 +85,12 @@ class FileMetadataManager:
                 'document_type': metadata.get('document_type', ''),
                 'variables_used': metadata.get('variables_used', ''),
                 'processing_versions': json.dumps(metadata.get('processing_versions', {})),
+                # Document classification
+                'document_category': metadata.get('document_category', ''),
+                # Anonymization fields
+                'anonymized_blob_name': metadata.get('anonymized_blob_name', ''),
+                'anonymized_chunk_ids': json.dumps(metadata.get('anonymized_chunk_ids', [])),
+                'anonymization_stats': json.dumps(metadata.get('anonymization_stats', {})),
             }
         else:
             raise TypeError(f"Expected FileMetadata or dict, got {type(metadata)}")

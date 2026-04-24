@@ -83,4 +83,10 @@ def classify_query(query: str | None) -> List[str]:
         if pattern.search(query):
             matched.append(category)
 
-    return matched if matched else ["search"]
+    # Always include "search" — its prompt section contains critical guidance
+    # (broad-first search, retry/broaden, exhaustive mode) that applies to
+    # every query type, not just pure search queries.
+    if "search" not in matched:
+        matched.insert(0, "search")
+
+    return matched

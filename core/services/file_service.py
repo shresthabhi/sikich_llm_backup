@@ -110,7 +110,18 @@ class FileService(BaseService):
             self.blob_repo.delete(metadata['blob_name'])
             self.logger.info(f"Deleted blob: {metadata['blob_name']}")
 
-            anon_blob = metadata.get('anonymized_blob_name')
+            # 3a. Delete anonymized chunks from vector store
+            anon_chunk_ids = metadata.get('anonymized_chunk_ids', [])
+            if anon_chunk_ids:
+                self.logger.info(f"Deleting {len(anon_chunk_ids)} anonymized chunks")
+                for chunk_id in anon_chunk_ids:
+                    try:
+                        self.vector_store.delete([chunk_id])
+                    except Exception as e:
+                        self.logger.warning(f"Could not delete anonymized chunk {chunk_id}: {e}")
+
+            # 3b. Delete anonymized blob from storage
+            anon_blob = metadata.get('anonymized_blob_name', '')
             if anon_blob:
                 try:
                     self.blob_repo.delete(anon_blob)
