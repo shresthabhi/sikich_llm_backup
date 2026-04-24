@@ -1,0 +1,76 @@
+    INFO: 2026-04-24 18:10:06,350:               log.py:   20: Logging to /Users/abhinavshresth/Documents/Personal/Boston University/Courses/DBI/Sikich/Project_v1/mdpdf.log
+   DEBUG: 2026-04-24 18:10:06,350:               cli.py:  103: docs/business_documentation/system_overview.md
+    INFO: 2026-04-24 18:10:06,351:         converter.py:   14: docs/business_documentation/system_overview.md
+   DEBUG: 2026-04-24 18:10:06,354:      pdf_renderer.py:  470: printSegment: Sikich Assistant: System Overview
+   DEBUG: 2026-04-24 18:10:06,355:      pdf_renderer.py:  470: printSegment: TL;DR
+   DEBUG: 2026-04-24 18:10:06,365:      pdf_renderer.py:  470: printSegment: The Sikich Assistant is an intelligent system designed to streamline document management and provide instant
+   DEBUG: 2026-04-24 18:10:06,368:      pdf_renderer.py:  470: printSegment: answers to your questions using advanced AI. It helps businesses efficiently process, store, and retrieve information
+   DEBUG: 2026-04-24 18:10:06,369:      pdf_renderer.py:  470: printSegment: from their documents, making knowledge easily accessible and actionable.
+   DEBUG: 2026-04-24 18:10:06,369:      pdf_renderer.py:  470: printSegment: What is Sikich Assistant?
+   DEBUG: 2026-04-24 18:10:06,397:      pdf_renderer.py:  470: printSegment: The Sikich Assistant is a powerful enterprise solution built to transform how businesses interact with their
+   DEBUG: 2026-04-24 18:10:06,412:      pdf_renderer.py:  470: printSegment: documents. At its core, it’s a smart system that ingests a wide variety of document types, extracts key information,
+   DEBUG: 2026-04-24 18:10:06,424:      pdf_renderer.py:  470: printSegment: and organizes it into a searchable and queryable knowledge base. This allows users to quickly find specific details,
+   DEBUG: 2026-04-24 18:10:06,426:      pdf_renderer.py:  470: printSegment: understand complex documents through AI-generated summaries, and even generate new documents based on
+   DEBUG: 2026-04-24 18:10:06,426:      pdf_renderer.py:  470: printSegment: existing templates and data.
+   DEBUG: 2026-04-24 18:10:06,427:      pdf_renderer.py:  470: printSegment: It acts as a central brain for all your organizational documents, ensuring that valuable information isn
+   DEBUG: 2026-04-24 18:10:06,427:      pdf_renderer.py:  470: printSegment: '
+   DEBUG: 2026-04-24 18:10:06,435:      pdf_renderer.py:  470: printSegment: t buried in
+   DEBUG: 2026-04-24 18:10:06,441:      pdf_renderer.py:  470: printSegment: countless files but is instead readily available to those who need it, when they need it. The system is designed to
+   DEBUG: 2026-04-24 18:10:06,442:      pdf_renderer.py:  470: printSegment: handle everything from initial document upload and processing to advanced AI question-answering and secure
+   DEBUG: 2026-04-24 18:10:06,442:      pdf_renderer.py:  470: printSegment: information management.
+   DEBUG: 2026-04-24 18:10:06,443:      pdf_renderer.py:  470: printSegment: Who uses it and for what?
+   DEBUG: 2026-04-24 18:10:06,444:      pdf_renderer.py:  470: printSegment: The Sikich Assistant is primarily used by business professionals, project managers, consultants, and stakeholders
+   DEBUG: 2026-04-24 18:10:06,444:      pdf_renderer.py:  470: printSegment: who need to:
+   DEBUG: 2026-04-24 18:10:06,445:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,445:      pdf_renderer.py:  470: printSegment: Quickly find information
+   DEBUG: 2026-04-24 18:10:06,447:      pdf_renderer.py:  470: printSegment:  across a large volume of documents.
+   DEBUG: 2026-04-24 18:10:06,447:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,448:      pdf_renderer.py:  470: printSegment: Understand the essence of lengthy reports
+   DEBUG: 2026-04-24 18:10:06,448:      pdf_renderer.py:  470: printSegment:  without reading every page.
+   DEBUG: 2026-04-24 18:10:06,448:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,449:      pdf_renderer.py:  470: printSegment: Automate the creation of routine documents
+   DEBUG: 2026-04-24 18:10:06,449:      pdf_renderer.py:  470: printSegment:  like contracts or proposals.
+   DEBUG: 2026-04-24 18:10:06,450:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,450:      pdf_renderer.py:  470: printSegment: Ensure sensitive information is protected
+   DEBUG: 2026-04-24 18:10:06,450:      pdf_renderer.py:  470: printSegment:  when sharing documents.
+   DEBUG: 2026-04-24 18:10:06,451:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,451:      pdf_renderer.py:  470: printSegment: Gain insights
+   DEBUG: 2026-04-24 18:10:06,452:      pdf_renderer.py:  470: printSegment:  and connect related pieces of information across different files.
+   DEBUG: 2026-04-24 18:10:06,455:      pdf_renderer.py:  470: printSegment: It serves as a digital assistant, reducing the time spent on manual document review and information retrieval, thereby
+   DEBUG: 2026-04-24 18:10:06,455:      pdf_renderer.py:  470: printSegment: boosting productivity and improving decision-making across the organization.
+   DEBUG: 2026-04-24 18:10:06,456:      pdf_renderer.py:  470: printSegment: Key Capabilities List
+   DEBUG: 2026-04-24 18:10:06,456:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,456:      pdf_renderer.py:  470: printSegment: Intelligent Document Processing:
+   DEBUG: 2026-04-24 18:10:06,458:      pdf_renderer.py:  470: printSegment:  Automatically extracts text, identifies entities, and understands
+   DEBUG: 2026-04-24 18:10:06,459:      pdf_renderer.py:  470: printSegment: the structure of various document types, including scanned PDFs.
+   DEBUG: 2026-04-24 18:10:06,459:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,460:      pdf_renderer.py:  470: printSegment: AI-Powered Question Answering:
+   DEBUG: 2026-04-24 18:10:06,462:      pdf_renderer.py:  470: printSegment:  Provides precise, cited answers to natural language questions
+   DEBUG: 2026-04-24 18:10:06,462:      pdf_renderer.py:  470: printSegment: based on your documents, operating in both quick Q
+   DEBUG: 2026-04-24 18:10:06,462:      pdf_renderer.py:  470: printSegment: &
+   DEBUG: 2026-04-24 18:10:06,463:      pdf_renderer.py:  470: printSegment: A and an advanced 
+   DEBUG: 2026-04-24 18:10:06,463:      pdf_renderer.py:  470: printSegment: "
+   DEBUG: 2026-04-24 18:10:06,464:      pdf_renderer.py:  470: printSegment: Agent Mode
+   DEBUG: 2026-04-24 18:10:06,464:      pdf_renderer.py:  470: printSegment: "
+   DEBUG: 2026-04-24 18:10:06,464:      pdf_renderer.py:  470: printSegment:  for
+   DEBUG: 2026-04-24 18:10:06,465:      pdf_renderer.py:  470: printSegment: complex queries.
+   DEBUG: 2026-04-24 18:10:06,465:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,466:      pdf_renderer.py:  470: printSegment: Automated Document Generation:
+   DEBUG: 2026-04-24 18:10:06,467:      pdf_renderer.py:  470: printSegment:  Creates new documents by filling pre-defined templates with
+   DEBUG: 2026-04-24 18:10:06,468:      pdf_renderer.py:  470: printSegment: relevant information, streamlining repetitive tasks.
+   DEBUG: 2026-04-24 18:10:06,468:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,469:      pdf_renderer.py:  470: printSegment: Knowledge Graph Creation:
+   DEBUG: 2026-04-24 18:10:06,471:      pdf_renderer.py:  470: printSegment:  Builds a dynamic map of connections between key entities (clients,
+   DEBUG: 2026-04-24 18:10:06,472:      pdf_renderer.py:  470: printSegment: projects, topics) across your document library, allowing for deeper insights.
+   DEBUG: 2026-04-24 18:10:06,472:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,473:      pdf_renderer.py:  470: printSegment: Secure Anonymization:
+   DEBUG: 2026-04-24 18:10:06,475:      pdf_renderer.py:  470: printSegment:  Replaces sensitive data with consistent placeholders to protect confidential
+   DEBUG: 2026-04-24 18:10:06,476:      pdf_renderer.py:  470: printSegment: information when documents or insights are shared externally.
+   DEBUG: 2026-04-24 18:10:06,476:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,477:      pdf_renderer.py:  470: printSegment: Efficient File Management:
+   DEBUG: 2026-04-24 18:10:06,479:      pdf_renderer.py:  470: printSegment:  Offers tools for listing, searching, tagging, and managing documents,
+   DEBUG: 2026-04-24 18:10:06,479:      pdf_renderer.py:  470: printSegment: including handling duplicates and reprocessing existing files.
+   DEBUG: 2026-04-24 18:10:06,480:      pdf_renderer.py:  470: printSegment: l
+   DEBUG: 2026-04-24 18:10:06,480:      pdf_renderer.py:  470: printSegment: Real-time Progress Tracking:
+   DEBUG: 2026-04-24 18:10:06,482:      pdf_renderer.py:  470: printSegment:  Provides live updates on the status of long-running operations like
+   DEBUG: 2026-04-24 18:10:06,483:      pdf_renderer.py:  470: printSegment: document uploads and background processing jobs.
