@@ -93,6 +93,45 @@ def _parse_range(text) -> tuple[int, int] | None:
     return None
 
 
+def _compute_column_layout(
+    col_ranges: list, chart_width: int,
+) -> tuple[list[int], list[int]]:
+    """Return `(col_widths, col_offsets)` for a Gantt chart.
+
+    If every column label has a parseable numeric range (e.g. "Week 1-2",
+    "Week 3-8"), widths are proportional to the number of units each column
+    spans. When any label fails to parse, fall back to equal widths — an
+    all-or-nothing rule avoids mixing modes within one chart.
+
+    `col_offsets[j]` = left edge of column j in EMU, relative to the chart
+    left edge. `col_offsets[-1]` = chart_width, so bars that span columns
+    `start..end` can compute `bar_left = col_offsets[start]` and
+    `bar_width = col_offsets[end] - col_offsets[start]`.
+    """
+    n = len(col_ranges)
+    if n == 0:
+        return [], [0]
+
+    if all(r is not None for r in col_ranges):
+        # Each column represents (hi - lo + 1) time units (weeks / months).
+        # Guard against reversed or zero-width ranges by clamping to >= 1.
+        durations = [max(1, hi - lo + 1) for (lo, hi) in col_ranges]
+        total = sum(durations)
+        col_widths = [int(chart_width * d / total) for d in durations]
+        # Put any integer-division remainder on the last column so offsets
+        # sum exactly to chart_width — the rightmost bar ends on the edge.
+        col_widths[-1] += chart_width - sum(col_widths)
+    else:
+        equal = int(chart_width / n)
+        col_widths = [equal] * n
+        col_widths[-1] += chart_width - equal * n
+
+    col_offsets = [0]
+    for w in col_widths:
+        col_offsets.append(col_offsets[-1] + w)
+    return col_widths, col_offsets
+
+
 def _map_item_to_columns(item: dict, columns: list, col_ranges: list) -> tuple[int, int] | None:
     """Resolve an item's (start, end) column indices from any of the input
     formats the LLM might use.
@@ -212,7 +251,8 @@ def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slid
     num_rows = len(items)
 
     # Pre-parse each column label for an embedded numeric range so we can
-    # robustly map "Week 9-12"-style phase data to the right column.
+    # robustly map "Week 9-12"-style phase data to the right column AND size
+    # each column proportional to the time it represents.
     col_ranges = [_parse_range(c) for c in columns]
 
     # Layout constants
@@ -221,7 +261,11 @@ def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slid
     label_width = Inches(2.0)
     chart_left = margin_left + label_width
     chart_width = sw - chart_left - Inches(0.5)
-    col_width = int(chart_width / num_cols)
+
+    # Per-column widths + cumulative left-edge offsets. Proportional when every
+    # label carries a range (e.g. "Week 1-2" → 2 units, "Week 3-8" → 6 units);
+    # equal widths as a fallback.
+    col_widths, col_offsets = _compute_column_layout(col_ranges, int(chart_width))
 
     header_height = Inches(0.45)
     row_height = Inches(0.7)
@@ -237,14 +281,15 @@ def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slid
 
     # Column headers
     for j, col_name in enumerate(columns):
-        x = chart_left + j * col_width
+        x = chart_left + col_offsets[j]
+        w = col_widths[j]
         # Alternating column backgrounds
         bg_color = WHITE if j % 2 == 0 else LIGHT_GRAY
         total_grid_h = header_height + num_rows * row_height
-        _add_rect(slide, x, grid_top, col_width, total_grid_h, bg_color, f"ColBg_{j}")
+        _add_rect(slide, x, grid_top, w, total_grid_h, bg_color, f"ColBg_{j}")
 
         # Header text
-        _add_text_shape(slide, x, grid_top, col_width, header_height,
+        _add_text_shape(slide, x, grid_top, w, header_height,
                         col_name, size=9, color=DARK_GRAY, bold=True, align=PP_ALIGN.CENTER)
 
     # Header underline
@@ -295,9 +340,10 @@ def build_timeline_on_slide(slide, title, items, columns, slide_width=None, slid
             _add_text_shape(slide, margin_left, y + Inches(0.33), label_width, Inches(0.22),
                             sublabel, size=8, color=DARK_GRAY)
 
-        # Gantt bar
-        bar_left = chart_left + start * col_width + Inches(0.05)
-        bar_width = (end - start) * col_width - Inches(0.1)
+        # Gantt bar — use cumulative offsets so bars spanning columns of
+        # unequal width land in the correct pixel range.
+        bar_left = chart_left + col_offsets[start] + Inches(0.05)
+        bar_width = (col_offsets[end] - col_offsets[start]) - Inches(0.1)
         if bar_width < Inches(0.3):
             bar_width = Inches(0.3)
         bar_y = y + (row_height - bar_height) / 2

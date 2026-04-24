@@ -112,3 +112,81 @@ def test_map_from_columns_list_spanning_edge_columns():
         {"columns": ["Week 1-2", "Week 15-16"]}, COLUMNS, COL_RANGES,
     )
     assert out == (0, 5)
+
+
+# ── Proportional column widths ──────────────────────────────────────
+
+from core.presentation.chart_builder import _compute_column_layout
+
+
+def test_compute_column_layout_proportional_16_week_scenario():
+    """Classic 16-week Gantt: Week 1-2, Week 3-8, Week 9-12, Week 13-14,
+    Week 15-16 — durations 2/6/4/2/2. Widths should follow that ratio
+    and sum exactly to chart_width."""
+    chart_width = 10_000_000
+    widths, offsets = _compute_column_layout(COL_RANGES, chart_width)
+    # Ratio 2:6:4:2:2 → fractions 1/8 : 3/8 : 1/4 : 1/8 : 1/8
+    assert widths[1] == 3 * widths[0]               # 6 weeks : 2 weeks
+    assert widths[2] == 2 * widths[0]               # 4 weeks : 2 weeks
+    assert widths[3] == widths[0]                    # 2 weeks : 2 weeks
+    assert widths[4] == widths[0]
+    assert sum(widths) == chart_width                # no leakage
+    assert offsets[0] == 0
+    assert offsets[-1] == chart_width
+    # col_offsets[j+1] - col_offsets[j] == col_widths[j]
+    for j in range(len(widths)):
+        assert offsets[j + 1] - offsets[j] == widths[j]
+
+
+def test_compute_column_layout_falls_back_to_equal_widths():
+    """Any unparseable label forces equal widths across the whole chart."""
+    chart_width = 9_000_000
+    col_ranges = [_parse_range(c) for c in ["Jan", "Feb", "Phase A"]]
+    widths, offsets = _compute_column_layout(col_ranges, chart_width)
+    # First two columns equal, third gets remainder to balance rounding
+    assert widths[0] == widths[1] == 3_000_000
+    assert sum(widths) == chart_width
+    assert offsets[-1] == chart_width
+
+
+def test_compute_column_layout_mixed_parseable_unparseable_falls_back():
+    """Even one unparseable label disables proportional mode."""
+    chart_width = 12_000_000
+    col_ranges = [_parse_range(c) for c in ["Week 1-2", "Kickoff", "Week 3-8"]]
+    widths, offsets = _compute_column_layout(col_ranges, chart_width)
+    assert widths[0] == widths[1] == widths[2] == 4_000_000  # equal, not proportional
+
+
+def test_compute_column_layout_handles_single_week_column():
+    """Week 3-3 (1 week) should get a non-zero width (we clamp to ≥ 1 unit)."""
+    chart_width = 8_000_000
+    col_ranges = [_parse_range(c) for c in ["Week 1", "Week 2-5"]]
+    widths, offsets = _compute_column_layout(col_ranges, chart_width)
+    # 1 week vs 4 weeks = 1:4 → 20% / 80%
+    assert widths[0] == 1_600_000
+    assert widths[1] == 6_400_000
+    assert sum(widths) == chart_width
+
+
+def test_compute_column_layout_empty_input():
+    widths, offsets = _compute_column_layout([], 1_000_000)
+    assert widths == []
+    assert offsets == [0]
+
+
+def test_proportional_widths_yield_proportional_bar_spans():
+    """Integration check: a bar with start=1, end=3 (Week 3-8 + Week 9-12 =
+    10 weeks) should span col_offsets[1]..col_offsets[3], which in the
+    16-week scenario is 10/16 of chart_width. Under the old equal-width
+    math, the same bar would occupy only 2/5 = 40%."""
+    chart_width = 16_000_000  # 1M per week for easy arithmetic
+    widths, offsets = _compute_column_layout(COL_RANGES, chart_width)
+    # Bar spanning columns 1..3 (Week 3-8 + Week 9-12) = 10 weeks
+    start, end = 1, 3
+    bar_span = offsets[end] - offsets[start]
+    assert bar_span == 10_000_000, (
+        f"bar spanning 10 weeks in a 16-week chart should take 10/16 of "
+        f"chart_width (10,000,000 EMU); got {bar_span}. Equal-width math "
+        f"would have given 2/5 × 16M = 6.4M — exactly the bug this fix "
+        f"addresses."
+    )

@@ -24,6 +24,10 @@ class PptxEngine:
     Preserves all theme, branding, colors, fonts — only changes content.
     """
 
+    def __init__(self):
+        self._table_theme_colors = None
+        self._table_style_palettes = None
+
     def assemble_deck(self, source_pptx: str, selected_slide_indices: list[int],
                       slide_contents: list[dict], output_path: str) -> str:
         """
@@ -42,6 +46,14 @@ class PptxEngine:
             output_path: where to save the output PPTX
         """
         import copy as copymod
+
+        # Resolve theme colors + tableStyle palettes from the source template
+        # once. Used by the fresh-table builder to turn template schemeClr
+        # references AND tableStyle preset references into explicit RGB values
+        # that render consistently across engines.
+        from .element_builder import load_theme_colors, load_table_styles
+        self._table_theme_colors = load_theme_colors(source_pptx)
+        self._table_style_palettes = load_table_styles(source_pptx)
 
         # Read source once — we'll pull fresh shape XML from here for each slide
         source_prs = Presentation(source_pptx)
@@ -233,7 +245,29 @@ class PptxEngine:
         elif action == "set_numbered_list":
             self._set_list(target, mod.get("items", []), numbered=True)
         elif action == "set_table_data":
-            self._set_table(target, mod.get("rows", []))
+            # Phase 1 fresh-build path: profile the existing table shape,
+            # remove it from the slide, then emit a new <a:graphicFrame> at
+            # the same position using only direct RGB / font formatting. This
+            # avoids the PowerPoint-vs-LibreOffice divergence caused by
+            # tableStyleId + schemeClr interaction.
+            from .element_builder import (
+                build_table, extract_table_profile,
+            )
+            rows = mod.get("rows", [])
+            if not rows or not target.has_table:
+                return
+            theme = self._table_theme_colors
+            profile = extract_table_profile(
+                target, theme, shape_name=shape_name,
+                table_styles=self._table_style_palettes,
+            )
+            # Remove the original (cloned-from-template) graphicFrame before
+            # emitting the fresh replacement.
+            sp = target._element
+            parent = sp.getparent()
+            if parent is not None:
+                parent.remove(sp)
+            build_table(slide, profile, rows)
         elif action == "set_group_items":
             self._set_group_items(target, mod.get("items", []))
         elif action == "remove_shape":
@@ -585,323 +619,6 @@ class PptxEngine:
             else:
                 etree.SubElement(pPr, f"{{{NS}}}buChar").set("char", "\u2022")
 
-    # -- Table ---------------------------------------------------------
-
-    # Default cell padding (in EMU)
-    _CELL_PADDING = Emu(45720)  # ~0.05 inches
-
-    def _set_table(self, shape, rows: list):
-        if not shape.has_table:
-            return
-        table = shape.table
-        existing_cols = len(table.columns)
-
-        # Add/remove rows
-        while len(table.rows) < len(rows):
-            tbl_elem = table._tbl
-            last_tr = tbl_elem.findall(f"{{{NS}}}tr")[-1]
-            tbl_elem.append(copymod.deepcopy(last_tr))
-
-        while len(table.rows) > len(rows) and len(table.rows) > 1:
-            tbl_elem = table._tbl
-            tbl_elem.remove(tbl_elem.findall(f"{{{NS}}}tr")[-1])
-
-        # Determine how many columns the new data uses
-        data_cols = max((len(row) for row in rows), default=0) if rows else 0
-
-        # Expand columns in-place if the data is wider than the template. Adds
-        # one <a:gridCol> per extra column, clones the last <a:tc> into every
-        # row, and re-balances widths so the total table width stays unchanged.
-        # If expansion is refused (merged cells, malformed table), we fall back
-        # to the template's column count — extra data columns are dropped, but
-        # the build succeeds without crashing.
-        if data_cols > existing_cols:
-            self._expand_table_columns(table, data_cols)
-        total_cols = len(table.columns)
-
-        # Strip <a:tableStyleId> from the table's <a:tblPr>. PowerPoint applies
-        # the preset identified by this ID (per-row / per-column color rules)
-        # ON TOP of the direct cell fills + run properties we preserve. That
-        # preset is interpreted inconsistently vs LibreOffice / Mac Preview /
-        # the web preview, producing cases where header text disappears or
-        # the cloned column paints with the wrong emphasis. The direct cell
-        # styling we preserve in every cell (fill + run rPr) is sufficient on
-        # its own — removing tableStyleId makes PowerPoint render to match
-        # the preview.
-        self._strip_table_style_id(table)
-
-        # If the template's header row has merged cells (gridSpan / hMerge)
-        # AND the LLM provided more distinct header values than the row has
-        # visible cells, un-merge row 0 so every header lands. Body rows are
-        # left alone — their merges are typically intentional (e.g. a
-        # "Phase" column that vertically merges across sub-rows).
-        if rows:
-            self._maybe_unmerge_header_row(table, len(rows[0]))
-
-        # Fill cells
-        for ri, row_data in enumerate(rows):
-            if ri >= len(table.rows):
-                break
-            for ci in range(total_cols):
-                cell = table.cell(ri, ci)
-                if self._is_merged_secondary(cell):
-                    # hMerge/vMerge secondary cells are the "hidden" half of a
-                    # merge. Writing to them drops the text into an invisible
-                    # cell. Skip the write; if the caller supplied a value here
-                    # the merge-origin cell already received the semantically-
-                    # correct value from an adjacent column.
-                    continue
-
-                # Set cell padding
-                cell.margin_left = self._CELL_PADDING
-                cell.margin_right = self._CELL_PADDING
-                cell.margin_top = self._CELL_PADDING
-                cell.margin_bottom = self._CELL_PADDING
-
-                if ci < len(row_data):
-                    text = self._sanitize_text(str(row_data[ci]))
-                else:
-                    text = ""  # Clear unused columns
-
-                if cell.text_frame:
-                    # Replace the cell's text while preserving the TEMPLATE's
-                    # original <a:rPr> XML — theme colors (<a:schemeClr>),
-                    # theme font refs, size, bold, italics all survive intact.
-                    # This is necessary because python-pptx's font API can't
-                    # round-trip schemeClr / theme font references, and those
-                    # are what the template uses for e.g. white text on a
-                    # dark-navy footer row.
-                    self._swap_cell_text_preserving_rpr(cell, text)
-                    # Remove any bullet formatting from table cells
-                    for p in cell.text_frame.paragraphs:
-                        pPr = p._p.find(f"{{{NS}}}pPr")
-                        if pPr is not None:
-                            for tag in ["buChar", "buAutoNum"]:
-                                el = pPr.find(f"{{{NS}}}{tag}")
-                                if el is not None:
-                                    pPr.remove(el)
-
-    @staticmethod
-    def _strip_table_style_id(table) -> None:
-        """Remove <a:tableStyleId> from tblPr, and clear tblPr@firstRow /
-        bandRow / firstCol / lastCol / bandCol / lastRow flags.
-
-        Without this, PowerPoint applies the built-in table-style preset on
-        top of our direct fills + run formatting, and its preset rules route
-        differently from LibreOffice (which quietly ignores the preset). With
-        the preset gone, PowerPoint renders using only the cell-level formatting
-        we preserved from the template — matching every other renderer.
-        """
-        tbl_elem = table._tbl
-        tblPr = tbl_elem.find(f"{{{NS}}}tblPr")
-        if tblPr is None:
-            return
-        for el in list(tblPr.findall(f"{{{NS}}}tableStyleId")):
-            tblPr.remove(el)
-        for attr in ("firstRow", "lastRow", "firstCol", "lastCol",
-                     "bandRow", "bandCol"):
-            if attr in tblPr.attrib:
-                del tblPr.attrib[attr]
-
-    @staticmethod
-    def _maybe_unmerge_header_row(table, header_values_len: int) -> None:
-        """Strip gridSpan / rowSpan / hMerge / vMerge from row 0 if the LLM
-        supplied more distinct header values than the row has VISIBLE cells
-        (i.e. non-secondary cells). This keeps the template's body-row
-        merges intact while letting new header data land in every column.
-        """
-        tbl_elem = table._tbl
-        rows = tbl_elem.findall(f"{{{NS}}}tr")
-        if not rows:
-            return
-        row0 = rows[0]
-        tcs = row0.findall(f"{{{NS}}}tc")
-        # Visible (non-secondary) cells = those WITHOUT hMerge="1" / vMerge="1"
-        visible = [tc for tc in tcs if not tc.get("hMerge") and not tc.get("vMerge")]
-        if len(visible) >= header_values_len:
-            return  # the merge leaves enough visible slots for the headers
-        # Strip merge attrs from every row-0 cell
-        for tc in tcs:
-            for attr in ("gridSpan", "rowSpan", "hMerge", "vMerge"):
-                if attr in tc.attrib:
-                    del tc.attrib[attr]
-        logger.info(
-            "PptxEngine: un-merged header row (had %d visible cells, "
-            "LLM provided %d headers)", len(visible), header_values_len,
-        )
-
-    @staticmethod
-    def _is_merged_secondary(cell) -> bool:
-        """Return True if the cell is the hidden half of a horizontal or
-        vertical merge (hMerge="1" or vMerge="1"). Writing to these cells
-        drops the text into invisible storage."""
-        tc = cell._tc
-        return bool(tc.get("hMerge") or tc.get("vMerge"))
-
-    def _swap_cell_text_preserving_rpr(self, cell, new_text: str) -> None:
-        """Replace a table cell's visible text while keeping the template's
-        original run properties (<a:rPr>) intact.
-
-        This is the XML-level alternative to `clear() + add_run + apply_style`,
-        which can't express theme colors (`<a:schemeClr>`) or theme font refs
-        via python-pptx's Python API. We:
-
-          1. Pick the first <a:p> in the cell's <a:txBody>.
-          2. Find its first <a:r>; keep a deep copy of its <a:rPr>.
-          3. Remove every <a:r> and <a:br> child from every <a:p> in the cell.
-          4. If `new_text` is empty, leave the paragraph empty.
-             Otherwise, for each line of `new_text`, build a single <a:r> whose
-             <a:rPr> is the preserved copy and whose <a:t> is the line text.
-             Additional lines get <a:br/> separators instead of new paragraphs
-             so paragraph-level formatting (alignment, bullet removal) stays
-             consistent across the lines.
-        """
-        tc = cell._tc
-        txBody = tc.find(f"{{{NS}}}txBody")
-        if txBody is None:
-            return
-        paragraphs = txBody.findall(f"{{{NS}}}p")
-        if not paragraphs:
-            return
-        first_p = paragraphs[0]
-
-        # Find a source <a:rPr> to preserve. Prefer the first <a:r>/<a:rPr>,
-        # fall back to <a:endParaRPr> which some templates use when the
-        # paragraph is empty.
-        preserved_rpr = None
-        for p in paragraphs:
-            for r in p.findall(f"{{{NS}}}r"):
-                rpr = r.find(f"{{{NS}}}rPr")
-                if rpr is not None:
-                    preserved_rpr = copymod.deepcopy(rpr)
-                    break
-            if preserved_rpr is not None:
-                break
-        if preserved_rpr is None:
-            for p in paragraphs:
-                end_rpr = p.find(f"{{{NS}}}endParaRPr")
-                if end_rpr is not None:
-                    preserved_rpr = copymod.deepcopy(end_rpr)
-                    # endParaRPr uses a different tag — rename its tag to rPr
-                    preserved_rpr.tag = f"{{{NS}}}rPr"
-                    break
-
-        # Drop every existing run / break from every paragraph in this cell.
-        # Keep pPr / endParaRPr — paragraph-level formatting survives.
-        for p in paragraphs:
-            for child in list(p):
-                tag = child.tag.split("}")[-1]
-                if tag in ("r", "br", "fld"):
-                    p.remove(child)
-
-        if not new_text:
-            return  # empty cell — paragraph stays text-less
-
-        # Split new_text into lines; build runs + breaks on the first paragraph.
-        lines = new_text.split("\n")
-        for i, line in enumerate(lines):
-            if i > 0:
-                br = etree.SubElement(first_p, f"{{{NS}}}br")
-                if preserved_rpr is not None:
-                    br.append(copymod.deepcopy(preserved_rpr))
-            r = etree.SubElement(first_p, f"{{{NS}}}r")
-            if preserved_rpr is not None:
-                r.append(copymod.deepcopy(preserved_rpr))
-            t = etree.SubElement(r, f"{{{NS}}}t")
-            t.text = line
-
-    def _expand_table_columns(self, table, target_cols: int) -> None:
-        """
-        Grow a table from `len(table.columns)` to `target_cols` columns in place.
-
-        Strategy:
-          1. Deep-copy the last <a:gridCol> element for each extra column so the
-             new columns inherit styling / width knobs from the rightmost
-             existing column.
-          2. Deep-copy the last <a:tc> element in every <a:tr> the same number
-             of times. Clear the cloned cell's text so the new column arrives
-             empty. (Callers fill it afterwards via set_table_data.)
-          3. Re-balance column widths so the total table width stays unchanged
-             — every column gets `total_width // target_cols` EMU. This keeps
-             the table inside its container frame.
-
-        If any existing cell has a gridSpan / rowSpan attribute (merged cell),
-        we bail out with a log message — column expansion on merged tables is
-        unsafe.
-        """
-        tbl_elem = table._tbl
-        grid = tbl_elem.find(f"{{{NS}}}tblGrid")
-        if grid is None:
-            logger.warning("PptxEngine: table has no <a:tblGrid>; skipping column expansion")
-            return
-
-        grid_cols = grid.findall(f"{{{NS}}}gridCol")
-        existing_cols = len(grid_cols)
-        if existing_cols == 0:
-            logger.warning("PptxEngine: table has no <a:gridCol> entries; skipping column expansion")
-            return
-        if target_cols <= existing_cols:
-            return
-
-        # Bail on merged cells — cloning would break the merge geometry
-        rows = tbl_elem.findall(f"{{{NS}}}tr")
-        if not rows:
-            logger.warning("PptxEngine: table has no <a:tr> rows; skipping column expansion")
-            return
-        for tr in rows:
-            for tc in tr.findall(f"{{{NS}}}tc"):
-                if tc.get("gridSpan") or tc.get("rowSpan") or tc.get("hMerge") or tc.get("vMerge"):
-                    logger.warning(
-                        "PptxEngine: table has merged cells; skipping column expansion "
-                        "to avoid corrupting the merge geometry"
-                    )
-                    return
-
-        # 1) Add gridCol elements. Deep-copy the last one, then strip the
-        #    <a:extLst> which carries PowerPoint's <a16:colId val="…"/>. If we
-        #    keep it, the clone and the original share the same colId — and
-        #    PowerPoint uses that ID for style routing. Duplicate colIds make
-        #    PowerPoint render the cloned column under the "last column"
-        #    emphasis style (lighter blue, invisible text) even though the
-        #    table's tblPr doesn't set lastCol="1". LibreOffice / Mac Preview
-        #    ignore the extension, which is why the web preview looked fine.
-        last_grid_col = grid_cols[-1]
-        for _ in range(target_cols - existing_cols):
-            clone_col = copymod.deepcopy(last_grid_col)
-            for ext in list(clone_col.findall(f"{{{NS}}}extLst")):
-                clone_col.remove(ext)
-            grid.append(clone_col)
-
-        # 2) Add tc elements in every row. After cloning, clear text so the new
-        #    column arrives empty — the caller's fill loop will populate it.
-        #    Also strip any <a:extLst> which may carry <a16:rowId>/<a16:colId>
-        #    references that would collide with the original cell's identity.
-        for tr in rows:
-            tcs = tr.findall(f"{{{NS}}}tc")
-            if not tcs:
-                continue
-            last_tc = tcs[-1]
-            for _ in range(target_cols - existing_cols):
-                clone = copymod.deepcopy(last_tc)
-                # Strip text from paragraphs of the cloned cell
-                for p in clone.findall(f".//{{{NS}}}p"):
-                    for r in list(p.findall(f"{{{NS}}}r")):
-                        p.remove(r)
-                # Strip PowerPoint extensions (colId / rowId) to avoid ID
-                # collisions with the original column/cell.
-                for ext in list(clone.findall(f".//{{{NS}}}extLst")):
-                    ext.getparent().remove(ext)
-                tr.append(clone)
-
-        # 3) Rebalance widths — equal distribution of the original total width
-        try:
-            total_w = sum(int(gc.get("w", "0") or 0) for gc in grid_cols)
-            if total_w > 0:
-                per_col = total_w // target_cols
-                for gc in grid.findall(f"{{{NS}}}gridCol"):
-                    gc.set("w", str(per_col))
-        except Exception as exc:
-            logger.debug("PptxEngine: failed to rebalance table column widths: %s", exc)
 
     # -- Style helpers -------------------------------------------------
 
