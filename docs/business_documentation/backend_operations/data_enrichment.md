@@ -25,334 +25,312 @@ Hard to discover     →    Easy discovery of patterns
 
 ## The Enrichment Pipeline
 
-When a document is uploaded and processed, the system performs these analyses in parallel:
+When a document is uploaded and processed, the system runs these enrichment steps **sequentially** (not in parallel — each step uses the previous step's output):
 
 ```mermaid
 graph TB
-    A["Document Processed"] --> B["🏭 Enrichment Pipeline Starts"]
+    A["Document Indexed"] --> B["Enrichment Pipeline Starts"]
 
-    B --> C["📝 Summarization"]
-    B --> D["👥 Entity Extraction"]
-    B --> E["🔗 Graph Building"]
-    B --> F["🏷️ Metadata Generation"]
+    B --> C["1. Summarization"]
+    C --> D["2. Entity Extraction"]
+    D --> E["3. Document Classification"]
+    E --> F["4. Graph Population (optional)"]
+    F --> G["5. Dynamic Graph Extraction (optional)"]
 
-    C --> G["Short Summary"]
-    C --> H["Long Summary"]
+    C --> H["short_summary<br/>long_summary"]
+    D --> I["client_name, project_name,<br/>technologies, billing_rates,<br/>total_value, deliverables, ..."]
+    E --> J["document_category<br/>(SOW, MSA, NDA, ...)"]
+    F --> K["Client / Project / Tech<br/>vertices + edges"]
+    G --> L["Free-form entities &<br/>relationships from chunks"]
 
-    D --> I["People Identified"]
-    D --> J["Organizations"]
-    D --> K["Locations"]
-    D --> L["Dates & Events"]
+    H --> M["Enrichment Complete"]
+    I --> M
+    J --> M
+    K --> M
+    L --> M
 
-    E --> M["Document Connections"]
-    E --> N["Relationship Mapping"]
-
-    F --> O["Tags & Categories"]
-    F --> P["Risk Assessment"]
-
-    G --> Q["Enrichment Complete"]
-    H --> Q
-    I --> Q
-    J --> Q
-    K --> Q
-    L --> Q
-    M --> Q
-    N --> Q
-    O --> Q
-    P --> Q
-
-    style Q fill:#c8e6c9
+    style M fill:#c8e6c9
 ```
+
+Each step is **best-effort** — if one fails (e.g. the LLM returns malformed JSON), the error is logged and the pipeline continues. The document is still searchable even if enrichment fails.
 
 ---
 
 ## Enrichment Type 1: Summarization
 
-### What Gets Summarized?
+The system creates **two summaries** with two separate LLM calls (using the fast model — `gpt-35-turbo`):
 
-The system creates **two levels** of summaries:
+#### Short Summary
+- **Prompt**: "Provide a brief, 3-sentence summary of the following document content"
+- **Input**: First ~8,000 chars of the document (configurable via `summary_short_chars`)
+- **Stored in**: `FileMetadata.short_summary`
+- **Use**: Document list preview, source-card preview in the chat UI
 
-#### Short Summary (Executive Brief)
-- **Length**: 2-3 sentences
-- **Purpose**: Quick overview for busy executives
-- **Use**: Document list preview, quick scanning
-- **Example**: "Q1 2024 financial report showing 15% revenue growth driven by new product sales and expanded market presence."
+#### Long Summary
+- **Prompt**: "Provide a comprehensive, detailed summary… Cover the document type, parties involved, scope of work, key deliverables, timelines, financial terms, and any notable conditions. Write 2-3 paragraphs."
+- **Input**: First ~16,000 chars of the document (configurable via `summary_long_chars`)
+- **Stored in**: `FileMetadata.long_summary`
+- **Use**: Document detail view, agent context when summarizing collections
 
-#### Long Summary (Detailed Overview)
-- **Length**: Full paragraph to multiple paragraphs
-- **Purpose**: Comprehensive overview without reading full document
-- **Use**: Understanding document context, sharing with others
-- **Example**: "[5-paragraph detailed summary covering all sections]"
+Both summaries are cached on `FileMetadata`, so the agent's `get_precomputed_summary` tool can return them instantly without re-calling the LLM.
 
 ### How Summaries Help
 
 ```
-Scenario 1: Quick Decision Making
-─────────────────────────────────
-Manager needs to know Q1 results
-→ Reads short summary (30 seconds)
-→ Decides if deeper review needed
-→ Saves hours vs. reading full document
+Scenario 1: Quick scan
+──────────────────────
+User opens the document list
+→ Each row shows the short summary
+→ User identifies the relevant doc without opening files
 
-Scenario 2: Finding Right Document
-──────────────────────────────────
-"I need past project examples with high risk"
-→ Read summaries to find relevant documents
-→ Skip irrelevant documents quickly
-→ Find best example in minutes
+Scenario 2: Agent answers "summarize all SOWs from 2024"
+────────────────────────────────────────────────────────
+→ Agent calls get_precomputed_summary on each match
+→ No fresh LLM summarization needed (fast)
+→ summarize_document tool exists for forced re-summarization
 ```
 
 ---
 
 ## Enrichment Type 2: Entity Extraction
 
-### What Are Entities?
+The system runs a **single LLM call** that extracts a fixed schema of structured business fields. This is **not** a generic NER (named-entity recognition) extractor — it's tuned specifically for the kinds of contracts and SOWs this assistant is built for.
 
-**Entities** are important "things" the system identifies in documents:
+### Fields Extracted
 
-| Entity Type | What It Captures | Examples |
-|------------|-----------------|----------|
-| **People** | Names of individuals | "John Smith", "Jane Doe", "CEO Sarah Johnson" |
-| **Organizations** | Company and group names | "ACME Corp", "ABC Partners", "Engineering Team" |
-| **Locations** | Geographic places | "New York", "US", "Europe", "Office 4B" |
-| **Dates** | Specific times and periods | "January 2024", "Q1", "2024", "Next quarter" |
-| **Financial Terms** | Money-related data | "Budget: $500K", "Revenue: $2M", "Cost: $100/unit" |
-| **Technical Concepts** | Technology and tools | "Cloud migration", "Python", "Azure", "API" |
-| **Project/Product Names** | Specific initiatives | "Project ABC", "Product X", "Initiative 2024" |
+The LLM is asked to return a JSON object with exactly these keys (saved to `FileMetadata.extracted_entities`):
 
-### How Entity Extraction Works
+| Field | What It Captures | Example |
+|---|---|---|
+| `client_name` | The end client (law firm or company receiving services) — explicitly *not* technology vendors | "Acme Law LLP" |
+| `project_name` | Name or description of the engagement | "Filevine implementation Phase 2" |
+| `technologies` | Technologies / products mentioned | `"Filevine, Litify, Salesforce"` |
+| `total_value` | Total contract or project value | `"$52,550.00"` |
+| `effective_date` | Contract start or effective date | `"2024-03-01"` |
+| `billing_rates` | Hourly rates by role (JSON object) | `{"Senior Director": "$325/hr", "Consultant": "$235/hr"}` |
+| `billing_type` | Pricing model | `"Fixed Price"`, `"Time and Materials"`, or `"Hybrid"` |
+| `key_deliverables` | Main deliverables or services | `"Discovery, design, configuration, UAT"` |
+| `project_duration` | Estimated duration | `"6 months"` |
+| `payment_terms` | Payment schedule or invoicing terms | `"Net 30, monthly"` |
 
-```mermaid
-sequenceDiagram
-    actor Document
-    Document->>AI: Analyze text
+If a field can't be found, the LLM returns `null` for that key.
 
-    activate AI
+### Promotion to Top-Level Field
 
-    AI->>NameExtractor: Find people
-    NameExtractor-->>AI: ["John Smith", "Jane Doe"]
+After extraction, `client_name` is **promoted** from the `extracted_entities` dict onto `FileMetadata.client_name` as a top-level column. This lets the file list, search filters, and graph layer query by client without unpacking the JSON blob.
 
-    AI->>CompanyExtractor: Find organizations
-    CompanyExtractor-->>AI: ["ACME Corp", "XYZ Inc"]
+### Why This Schema (and Not Generic NER)?
 
-    AI->>LocationExtractor: Find places
-    LocationExtractor-->>AI: ["New York", "London"]
+Generic NER (people / orgs / locations / dates) is noisy for this use case — every page mentions a dozen names that don't matter. Instead, the prompt asks for the **specific business facts** that downstream features need:
 
-    AI->>DateExtractor: Find dates/times
-    DateExtractor-->>AI: ["2024-Q1", "January 15, 2024"]
+- The agent's `extract_sow_variables` tool reuses these fields to pre-fill new SOWs
+- The graph layer uses `client_name`, `project_name`, and `technologies` to build vertices
+- The file list filters and sorts by `client_name`
 
-    AI->>ContextAnalyzer: Understand relationships
-    ContextAnalyzer-->>AI: ["John Smith works at ACME Corp"]
-
-    AI-->>Document: All entities extracted
-
-    deactivate AI
-```
-
-### Entity Usage Examples
+### What Happens to the Extracted Values
 
 ```
-Search: "Show me all documents mentioning ACME Corp"
-→ System finds all documents with "ACME Corp" entity
-→ Returns 47 documents instantly
-
-Search: "What projects does John Smith oversee?"
-→ System finds John Smith entity
-→ Identifies project associations
-→ Returns relevant documents
-
-Alert: "Flag documents with financial terms > $1M"
-→ System reviews all extracted financial terms
-→ Alerts on high-value contracts
-```
-
-### Structured Data Extraction
-
-The system also extracts structured information:
-
-```
-From Contract: "Our agreement is effective January 1, 2024,
-               and expires December 31, 2026, with a total
-               value of $500,000 over the contract term."
-
-Extracted:
-──────────
-Effective Date: 2024-01-01
-Expiration Date: 2026-12-31
-Contract Value: $500,000
-Duration: 3 years
-Party 1: [Our company]
-Party 2: [Their company]
+Indexed document → JSON entities saved on FileMetadata
+                ↓
+                ├── client_name → top-level column → file list, filters
+                ├── client_name + project_name + technologies → graph vertices
+                └── full entities dict → agent tools (extract_sow_variables, etc.)
 ```
 
 ---
 
 ## Enrichment Type 3: Knowledge Graph Building
 
-### What is a Knowledge Graph?
+The graph is **optional** — it only runs if `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY` are configured. There are actually two graph steps that run back-to-back: a **structured pass** that converts the entity-extraction JSON into typed vertices, and a **dynamic pass** that uses an LLM to find anything else interesting.
 
-A **Knowledge Graph** is a network of connections between entities in your documents.
+### Pass 1: Structured Graph Population
+
+Reads `FileMetadata.extracted_entities` and writes typed vertices and edges to Cosmos DB Gremlin:
 
 ```mermaid
 graph TB
-    A["ACME Corp<br/>(Organization)"]
-    B["Project ABC<br/>(Project)"]
-    C["John Smith<br/>(Person)"]
-    D["Cloud Migration<br/>(Technology)"]
-    E["2024<br/>(Time Period)"]
+    A["Client<br/>(from client_name)"]
+    B["Project<br/>(from project_name)"]
+    C["Technology<br/>(from technologies)"]
+    D["Document<br/>(file_hash)"]
 
-    A -->|"initiated"| B
-    B -->|"led by"| C
-    B -->|"uses"| D
-    B -->|"started in"| E
-    C -->|"works at"| A
-    D -->|"deployed in"| A
+    A -->|"HAS_DOCUMENT"| D
+    A -->|"HAS_PROJECT"| B
+    D -->|"DESCRIBES_PROJECT"| B
+    D -->|"USES_TECHNOLOGY"| C
 
     style A fill:#ffe0b2
     style B fill:#bbdefb
-    style C fill:#f0f4c3
-    style D fill:#e1bee7
-    style E fill:#c8e6c9
+    style C fill:#e1bee7
+    style D fill:#c8e6c9
 ```
 
-### Graph Connections
+| Vertex Label | Created From | Partition Key |
+|---|---|---|
+| `Client` | `extracted_entities.client_name` | `"Client"` |
+| `Project` | `extracted_entities.project_name` | `"Project"` |
+| `Technology` | each item in `extracted_entities.technologies` | `"Technology"` |
+| `Document` | `file_hash` | `"Document"` |
 
-The system identifies these relationships:
+| Edge Label | From → To | Meaning |
+|---|---|---|
+| `HAS_DOCUMENT` | Client → Document | Document belongs to client |
+| `HAS_PROJECT` | Client → Project | Client owns project |
+| `DESCRIBES_PROJECT` | Document → Project | Document describes project |
+| `USES_TECHNOLOGY` | Document → Technology | Document mentions tech |
 
-| Relationship | Meaning | Example |
-|-------------|---------|---------|
-| **Client HAS Document** | Document belongs to client | "ACME Corp has SOW.pdf" |
-| **Project HAS Document** | Document describes project | "Project ABC has requirements.pdf" |
-| **Person WORKS ON Project** | Person involved in project | "John Smith works on Project ABC" |
-| **Technology USED IN Project** | Tech stack of project | "Python used in Project ABC" |
-| **Document REFERENCES Document** | Cross-references | "SOW.pdf references Schedule A.pdf" |
-| **Date ASSOCIATED WITH Document** | Timeline | "2024-Q1 associated with Report.pdf" |
+There are **no** Person vertices and **no** explicit "John Smith works at ACME" edges — the structured pass only emits the four labels and four edges above.
+
+### Pass 2: Dynamic Graph Extraction
+
+After the structured pass, `DynamicGraphExtractor` makes additional LLM calls over the document chunks to extract free-form entities and relationships that don't fit the four labels above. These are added to the same graph with whatever label/relationship type the LLM emits, plus a generic `MENTIONED_IN` edge back to the Document vertex.
+
+This is the part that captures "any other entity worth tracking" — it can introduce new vertex labels at runtime without code changes.
 
 ### Graph Usage
 
-```
-Query: "What projects is ACME Corp running?"
-→ Graph traversal: ACME → Projects → Results
-→ Instant answer with all related documents
-
-Query: "What technologies are we using?"
-→ Graph traversal: All Projects → Technologies
-→ Overview of entire tech stack
-
-Query: "Find all documents related to Project ABC"
-→ Graph traversal: Project ABC → All connections
-→ People, documents, technologies, timelines
-```
-
----
-
-## Enrichment Type 4: Metadata Generation
-
-### Automatic Metadata
-
-The system generates metadata including:
+The agent has tools that traverse this graph:
 
 ```
-Generated Metadata:
-─────────────────
-Document Type:       SOW (Statement of Work)
-Primary Topic:       Project Management
-Risk Level:          Medium
-Industry:            Technology
-Audience:            Technical + Business
-Language:            English
-Complexity:          Intermediate
-Sensitivity:         Confidential
-Update Frequency:    One-time
-Last Review:         Q1 2024
-Related Count:       7 other documents
-```
+Tool: get_client_overview("Acme Law LLP")
+→ Gremlin: g.V().has('Client','name','Acme Law LLP').out('HAS_PROJECT', 'HAS_DOCUMENT')
+→ Returns all projects and documents for the client
 
-### Why This Matters
+Tool: find_similar_projects("Filevine")
+→ Gremlin: g.V().has('Technology','name','Filevine').in('USES_TECHNOLOGY')
+          .out('DESCRIBES_PROJECT')
+→ Returns projects using that technology
 
-```
-Benefit 1: Smart Filtering
-──────────────────────────
-Filter: "Show me all HIGH-RISK documents"
-→ System uses generated risk level
-→ Instant results without manual tagging
-
-Benefit 2: Intelligent Recommendations
-──────────────────────────────────────
-Viewing: SOW document
-→ Recommended: Related contracts, timelines, team docs
-→ Seamless document discovery
-
-Benefit 3: Analytics & Insights
-──────────────────────────────
-Dashboard: "What % of documents are high-risk?"
-→ Uses generated risk metadata
-→ Instant analytics
+Tool: run_graph_query(<raw Gremlin>)
+→ Lets the agent issue arbitrary traversals when needed
 ```
 
 ---
 
-## Enrichment Timeline & Parallelization
+## Enrichment Type 4: Document Classification
 
-### Sequential vs. Parallel Processing
+This step assigns the document to **exactly one** category from a fixed list. It is a single fast-LLM call that reads the document content and returns just the category name.
+
+### The Category List
+
+The classifier picks one of these eleven values:
+
+| Category | What it covers |
+|---|---|
+| **SOW** | Statement of Work — scope, deliverables, pricing, timelines |
+| **MSA** | Master Service Agreement — legal terms, conditions, general agreement |
+| **Change Order** | Amendments or additions to an existing SOW |
+| **Meeting Notes** | Meeting minutes, action items, discussion summaries |
+| **NDA** | Non-Disclosure Agreement |
+| **Proposal** | Sales proposal, pitch, estimate |
+| **Invoice** | Billing, payment request |
+| **Data Map** | Data mapping, field mapping, migration mapping |
+| **Risk Register** | Risk assessment, risk log |
+| **Training Material** | Guides, manuals, training docs |
+| **Other** | Falls outside the categories above |
+
+The result is saved to `FileMetadata.document_category` and **also patched onto every chunk** in the search index so it can be used as a search filter.
+
+### Where This Category Is Used
+
+```
+1. Search filtering
+───────────────────
+The advanced retriever can pre-filter the index by document_category
+before running hybrid search. Example: only search SOWs when the
+user asks an SOW-specific question.
+
+2. Agent tool parameter
+───────────────────────
+search_documents(query, doc_category="MSA")
+→ Restricts retrieval to MSA documents only
+
+3. File list filtering
+──────────────────────
+The /documents page filter dropdown is populated from this field.
+```
+
+### What Is NOT Generated by This Step
+
+The doc previously implied a much richer "auto-metadata" payload — risk level, industry, audience, complexity, sensitivity, update frequency, last review date, related-doc count. **None of those exist.** The classification step produces exactly one string: the document category.
+
+If you need fields like "industry" or "sensitivity," they would have to be added as new enrichment steps with their own LLM prompts, their own fields on `FileMetadata`, and their own filterable columns on the search index.
+
+> **Note on "Risk":** The only "risk" concept in the system is **`Risk Register`** as one of the eleven categories above — meaning *"this document is itself a risk register."* It is **not** a risk score assigned to every document. There is no "high-risk filter" and no "% high-risk" dashboard.
+
+---
+
+## Enrichment Timeline
+
+### Processing Order
+
+Enrichment runs **sequentially** per file. Each step depends on the chunks (for retrieval) and on the metadata fields populated by earlier steps.
 
 ```mermaid
 timeline
-    title Processing Timeline
+    title Single-File Processing Timeline
 
-    File Upload
-        : Duplicate check
+    Pre-Enrichment
+        : SHA-256 dedup check
         : Text extraction
-        : Chunking
-        : Storage
+        : Blob upload
+        : Smart chunking + index
 
-    Enrichment Phase (All in Parallel)
-        : Summarization running
-        : Entity extraction running
-        : Graph building running
-        : Metadata generation running
+    Enrichment (Sequential)
+        : Summarization (short + long)
+        : Entity extraction (10 fields)
+        : Document classification (1 of 11)
+        : Graph population (if configured)
+        : Dynamic graph extraction (if configured)
 
-    All Complete
-        : Document fully enriched
-        : Ready for advanced features
-        : All insights available
+    Persist
+        : Save FileMetadata to Table Storage
 ```
 
-**Why parallel?**
-- 🚀 Faster processing (30-60 seconds for most documents)
-- 💪 Efficient use of resources
-- ⚡ User gets full insights quickly
+**Why sequential, not parallel?** Each enrichment step is a separate LLM call against the same document chunks. Running them in parallel saves clock time but multiplies the burst load on the LLM endpoint and can hit rate limits during a multi-file upload. The pipeline trades a few seconds of latency per file for predictable throughput.
+
+The streaming upload endpoint does process **multiple files** through this pipeline in a background thread, sending step-level SSE events (`hash → extract → upload → chunk → summary → entities → graph`) so the frontend can show progress.
 
 ---
 
 ## Enrichment Reprocessing
 
-### When Documents Get Re-Enriched
+Reprocessing is triggered by `POST /api/reprocess` with a specific `process_name` and `target_version`. The service finds all files whose `processing_versions[process_name]` doesn't match `target_version` and re-runs just that step — other enrichment is untouched.
+
+### Supported Reprocessing Jobs
+
+| `process_name` | What gets re-run |
+|---|---|
+| `summarization` | Re-generates `short_summary` + `long_summary` |
+| `entity_extraction` | Re-extracts the 10 structured entity fields |
+| `graph_population` | Re-creates Client / Project / Technology / Document vertices |
+| `dynamic_graph_extraction` | Re-runs LLM entity/relationship extraction on chunks |
+| `chunking` | Re-downloads blob, re-chunks with SmartChunker, re-indexes |
+
+### Typical Triggers
 
 ```
-Scenario 1: Manual Refresh
-──────────────────────────
-User clicks: "Re-enrich this document"
-→ System re-runs all enrichment steps
-→ Creates updated summaries
-→ Re-extracts entities (may find new ones)
-→ Updates graph connections
+Trigger 1: Prompt or schema change
+──────────────────────────────────
+Engineer updates the entity-extraction prompt
+→ Bumps target_version from "v2_enriched" to "v3_enriched"
+→ Submits reprocess for process_name="entity_extraction"
+→ Old documents re-processed; new ones already on v3
 
-Scenario 2: Bulk Reprocessing
-─────────────────────────────
-System detects: "We improved our summarization AI"
-→ Runs summary update on all old documents
-→ Keeps other enrichment the same
-→ Gradual background process
-
-Scenario 3: Scheduled Reprocessing
+Trigger 2: Filling a missing step
 ─────────────────────────────────
-Monthly scheduled job:
-→ Re-analyzes key documents
-→ Updates entity extraction
-→ Refreshes graph connections
-→ Ensures current insights
+Documents uploaded before classification was added
+→ Submit reprocess for process_name="classification"
+→ Only files missing the classification version run
+
+Trigger 3: Chunker upgrade
+──────────────────────────
+Old docs have chunking="v1_markdown_headers" (plain RecursiveChar)
+→ Submit reprocess for process_name="chunking", target_version="v2_smart_headers"
+→ Old chunks deleted from search index, new chunks added
 ```
+
+The `processing_versions` dict on each `FileMetadata` is what makes this work — it's the only record of which enrichment versions a given file has been through.
 
 ---
 
@@ -370,26 +348,25 @@ Monthly scheduled job:
 
 ## Advanced Enrichment Topics
 
-### Custom Extraction
+### Extending the Schema
 
-For domain-specific needs:
+The `FileMetadata` model has a `custom_fields: Dict[str, Any]` slot specifically for ad-hoc additions that don't warrant a top-level column. Anything written there is JSON-serialized into Table Storage and round-trips correctly through `to_table_entity()` / `from_table_entity()`. New top-level fields require a code change in three places: the Pydantic model, the `to_table_entity` serializer, and the `from_table_entity` deserializer.
 
-```
-Example: Legal Document Custom Enrichment
-──────────────────────────────────────────
-Standard: People, organizations, dates
-+ Custom: Contract clauses, liability terms, renewal conditions
-+ Custom: Party signatures, effective dates, jurisdiction
-+ Custom: Indemnification language, payment terms
-```
+### Versioning
 
-### Enrichment Quality Metrics
+Every enrichment step writes its version into `processing_versions`. Current version stamps:
 
-The system tracks:
-- Extraction accuracy rate
-- Entity match rates
-- Graph relationship validation
-- Summary quality scores
+| Step | Version |
+|---|---|
+| `chunking` | `v2_smart_headers` (legacy: `v1_markdown_headers`) |
+| `embedding` | `v1_text-embedding-3-large` |
+| `summarization` | `v1_gpt35_fast` |
+| `entity_extraction` | `v2_enriched` |
+| `classification` | `v1_gpt35_fast` |
+| `graph_population` | `v1_initial` |
+| `dynamic_graph_extraction` | `v1` |
+
+Bumping any of these version strings in code, then triggering reprocess for that `process_name`, is how the system migrates old documents to a new prompt or model.
 
 ---
 

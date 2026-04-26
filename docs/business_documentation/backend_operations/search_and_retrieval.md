@@ -41,36 +41,38 @@ Solution: Multi-layer search strategy
 
 ---
 
-## How Search Works: Three Layers
+## How Search Works
 
 ```mermaid
 graph TB
-    A["User Question<br/>What is our project timeline?"] --> B["Multi-Layer Search"]
+    A["User Question<br/>What is our project timeline?"] --> B["Metadata pre-filter<br/>(anonymization, doc category)"]
 
-    B --> C["Layer 1<br/>Semantic Search"]
-    B --> D["Layer 2<br/>Keyword Search"]
-    B --> E["Layer 3<br/>Metadata Search"]
+    B --> C["Hybrid Search<br/>(single call to Azure AI Search)"]
 
-    C --> F["Finding by meaning<br/>+ timeframe concepts"]
-    D --> G["Finding by exact words<br/>timeline, schedule, deadline"]
-    E --> H["Finding by tags<br/>project, 2024"]
+    C --> D["Vector / Semantic<br/>(meaning-based)"]
+    C --> E["BM25 / Keyword<br/>(exact words)"]
 
-    F --> I["50 candidate chunks"]
-    G --> I
-    H --> I
+    D --> F["Reciprocal Rank Fusion (RRF)<br/>combines both ranked lists"]
+    E --> F
 
-    I --> J["Combine & Rank"]
+    F --> G["Up to 50 candidate chunks"]
 
-    J --> K["Top 5 Most Relevant"]
+    G --> H{"Reranking<br/>enabled?"}
+    H -->|"Yes"| I["Cohere or LLM reranker<br/>re-orders candidates"]
+    H -->|"No"| J["Top 10 from RRF"]
+    I --> K["Top 10 reranked"]
 
-    K --> L["Return to AI<br/>with citations"]
+    J --> L["Return to AI<br/>with citations"]
+    K --> L
 
-    style K fill:#c8e6c9
+    style L fill:#c8e6c9
 ```
+
+The system uses **two layers of search** (semantic and keyword) running together as a single hybrid call, plus **metadata filters** that narrow the search space *before* ranking begins. Metadata is a filter, not a third candidate source.
 
 ---
 
-## Layer 1: Semantic Search (Meaning-Based)
+## The Semantic Half of Hybrid Search
 
 ### How It Works
 
@@ -127,7 +129,7 @@ Keyword system would find:
 
 ---
 
-## Layer 2: Keyword Search (Exact Words)
+## The Keyword Half of Hybrid Search
 
 ### Traditional Full-Text Search
 
@@ -155,85 +157,78 @@ Paraphrased concepts              Less relevant exact matches
 
 ---
 
-## Layer 3: Metadata Search (Tags & Context)
+## Metadata Filters (Pre-Search Scoping)
 
-### Metadata Filtering
+Before search runs, the system can narrow the candidate pool using metadata stored on each chunk. These filters are applied *first* so semantic/keyword ranking only operates on the relevant slice of the index.
 
-Search refined by document properties:
+### What Can Be Filtered
 
 ```
-Query with filters:
-──────────────────
-Search: "budget"
-+ Filter: Tags = "financial"
-+ Filter: Type = "Report"
-+ Filter: Date = "2024"
-
-Result: Budget-related documents that are also
-        tagged financial, are reports, from 2024
+Filterable fields on every chunk:
+─────────────────────────────────
+is_anonymized        → only anonymized chunks, or only originals
+document_category    → e.g. "SOW", "MSA", "Meeting Notes"
+file_hash            → restrict to a specific document
 ```
 
-### Metadata-Only Search
+### Metadata-Only Search (Document Library)
+
+The document list page (`/documents`) does not run semantic search at all — it queries metadata storage directly:
 
 ```
 Examples:
 ─────────
 "Show all documents tagged 'client-ACME'"
-→ Metadata filter search only (no semantic/keyword)
+→ Direct metadata lookup (no embedding involved)
 
 "Find all SOWs from Q1 2024"
-→ Type + date metadata search
+→ Type + date filter on the metadata table
 
 "List documents by John Smith, tagged 'review-needed'"
-→ Uploader + tag metadata search
+→ Uploader + tag filter
 ```
+
+This is a separate code path from the RAG retrieval used by the chat assistant.
 
 ---
 
-## Combining Results: The Ranking Phase
+## Combining Results: How Ranking Actually Works
 
-### How Results Are Combined
+The ranking pipeline has **two stages**: Azure AI Search produces an initial ranked list using Reciprocal Rank Fusion, and an optional reranker re-orders the top candidates.
 
-```mermaid
-graph TB
-    A["Semantic Results<br/>50 candidates"]
-    B["Keyword Results<br/>30 candidates"]
-    C["Metadata Results<br/>15 candidates"]
+### Stage 1: Reciprocal Rank Fusion (RRF) — Always On
 
-    A --> D["Combine All"]
-    B --> D
-    C --> D
+Azure AI Search runs the vector (semantic) search and BM25 (keyword) search in parallel inside a single hybrid query. Each search produces its own ranked list. RRF then assigns every chunk a fused score based on its rank position in each list:
 
-    D --> E["Remove Duplicates"]
-
-    E --> F["Smart Ranking Algorithm"]
-
-    F -->|"Semantic<br/>relevance"| G["Score: 90"]
-    F -->|"Keyword<br/>match"| H["Score: 85"]
-    F -->|"Metadata<br/>match"| I["Score: 95"]
-    F -->|"Recency"| J["Score: 80"]
-    F -->|"Popularity"| K["Score: 75"]
-
-    G --> L["Final Ranking"]
-    H --> L
-    I --> L
-    J --> L
-    K --> L
-
-    L --> M["Top 5 Results<br/>Presented"]
-
-    style M fill:#c8e6c9
+```
+RRF score = Σ  1 / (k + rank_in_list)
+              (k = 60, the Azure default)
 ```
 
-### Ranking Factors
+A chunk that ranks #1 in both lists scores higher than one that ranks #1 in only one. **There are no tunable weights** — RRF only cares about rank position, not the underlying similarity scores.
 
-| Factor | Weight | Purpose | Example |
-|--------|--------|---------|---------|
-| **Semantic Match** | 40% | How well meaning matches | Perfect match = 100 points |
-| **Keyword Match** | 25% | How many keywords found | All keywords = 100 points |
-| **Metadata Match** | 20% | Tags, date, type match | Tag match = 100 points |
-| **Recency** | 10% | How recent document is | Newer = slightly higher |
-| **Document Quality** | 5% | Has metadata, summaries | Complete metadata = bonus |
+### Stage 2: Optional Reranking
+
+If `RETRIEVAL_RERANKING_ENABLED=true`, the top 50 RRF candidates are re-scored by one of two rerankers:
+
+| Reranker | Trigger | How it scores |
+|---|---|---|
+| **Cohere** | `COHERE_API_KEY` is set | `rerank-english-v3.0` cross-encoder returns a relevance score per (query, chunk) pair |
+| **LLM** | No Cohere key | A single GPT call sees 300-char excerpts of all candidates and returns a JSON array of indices ordered by relevance |
+
+After reranking, the top `RETRIEVAL_TOP_K` chunks (default 10) are returned to the LLM.
+
+### Full Ranking Pipeline
+
+| Stage | Mechanism | Default |
+|---|---|---|
+| Pre-filter | OData filter (`is_anonymized`, `document_category`) | Applied per query |
+| Candidate generation | Azure AI Search hybrid (BM25 + vector) | Always on |
+| Initial rank | Reciprocal Rank Fusion (RRF) | Always on |
+| Rerank (optional) | Cohere cross-encoder *or* LLM judge | Off by default |
+| Final cut | Top `RETRIEVAL_TOP_K` (default 10) | Always |
+
+Recency, document popularity, and "quality bonuses" are **not** part of the ranking — they don't influence which chunks reach the LLM.
 
 ---
 
@@ -285,25 +280,18 @@ Re-ranked for quality:
 
 ## Search Performance Optimization
 
-### Caching
+### Deduplication
 
-```
-First search: "What is project timeline?"
-→ Results retrieved and ranked (takes ~500ms)
-→ Results cached for 1 hour
+Because the same chunk can surface from both the vector and BM25 halves of hybrid search, and from multiple query variants when query rewriting is enabled (it is **on by default** — `RETRIEVAL_QUERY_REWRITING_ENABLED=true`), the system deduplicates candidates by `(file_hash, first 100 chars of content)` before reranking. This keeps the top-k from being filled with near-identical chunks.
 
-Same question asked again:
-→ Results served from cache instantly (< 100ms)
-→ User gets instant response
-```
+### Index-Time Optimizations
 
-### Index Optimization
+These happen during ingestion, not at query time:
+- **SHA-256 deduplication** — identical files are detected on upload and skipped
+- **Smart chunking** — documents are split along H1/H2/H3 markdown headers so each chunk is a coherent unit, which improves both retrieval relevance and downstream answer quality
+- **Filterable metadata fields** — `is_anonymized`, `document_category`, and `file_hash` are indexed as filterable fields so OData filters run efficiently
 
-The system automatically:
-- Removes duplicate chunks
-- Cleans up invalid entries
-- Rebalances index for speed
-- Maintains backup indices
+The system does **not** cache query results — every question runs the full retrieval pipeline.
 
 ---
 
@@ -315,11 +303,12 @@ The system automatically:
 Question: "Who is the project manager?"
 ──────────────────────────────────────
 
-Semantic: Searches for people roles
-Keyword: Finds "project manager" exactly
-Metadata: Searches entity index for roles
-Result: "John Smith (from Chunk 5, Project document)"
-Time: ~200ms
+Hybrid search:
+  Vector half  → finds chunks about people, roles, ownership
+  Keyword half → finds exact matches of "project manager"
+RRF             → fuses both ranked lists into one
+Result          → "John Smith (from Chunk 5, Project document)"
+Time            → ~200ms
 ```
 
 ### Complex Comparative Question
@@ -328,13 +317,15 @@ Time: ~200ms
 Question: "Compare the risks in Project A vs Project B"
 ─────────────────────────────────────────────────────
 
-Semantic: Understands comparison, searches both projects
-Keyword: Finds "risk" in both project documents
-Metadata: Filters by project tags
-Queries generated: "Risks in Project A", "Risks in Project B"
-Search type: Multi-search with comparison
-Result: Side-by-side risk comparison
-Time: ~2 seconds
+Agent strategy:
+  The agent issues separate searches per project, each one running
+  the full hybrid + RRF pipeline.
+
+  Search 1 → "risks in Project A"  (hybrid + RRF → top 10)
+  Search 2 → "risks in Project B"  (hybrid + RRF → top 10)
+
+Result → Side-by-side risk comparison composed by the LLM
+Time   → ~2 seconds (multiple tool calls)
 ```
 
 ### Domain-Specific Question
@@ -343,12 +334,13 @@ Time: ~2 seconds
 Question: "What are our financial commitments in Q1 2024?"
 ──────────────────────────────────────────────────────
 
-Semantic: Understands financial+timeline concepts
-Keyword: Finds "financial", "commitment", "Q1", "2024"
-Metadata: Filters by financial tags, date = Q1 2024
-Specialized search: Also searches for numbers, currency
-Result: All Q1 2024 financial obligations
-Time: ~300ms
+Hybrid search:
+  Vector half  → financial + timeframe concepts
+  Keyword half → "financial", "commitment", "Q1", "2024"
+Optional pre-filter → document_category = "SOW" / "MSA" if applicable
+RRF                 → fused top candidates
+Result              → Q1 2024 financial obligations
+Time                → ~300ms
 ```
 
 ---
@@ -362,7 +354,7 @@ Time: ~300ms
 | **Too many results** | Broad query, many matches | Hard to find answer | Add filters (tags, date, type) |
 | **Slow search** | Very large dataset, complex query | Takes > 5 seconds | Simplify query or add metadata filters |
 | **Duplicate results** | Same chunk returned twice | Confusing presentation | System deduplicates automatically |
-| **Missing obvious document** | Query phrasing differs | Known document not in top 5 | Use metadata filters to narrow down |
+| **Missing obvious document** | Query phrasing differs | Known document not in top results | Use metadata filters to narrow down |
 
 ---
 

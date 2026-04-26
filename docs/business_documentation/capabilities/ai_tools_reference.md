@@ -1,108 +1,154 @@
 # AI Tools Reference
 
 ## TL;DR
-The AI Agent Mode in Sikich Assistant leverages a suite of up to 14 specialized tools to perform complex tasks. These tools are categorized by their function (Search, Analysis, Generation, Knowledge Graph) and allow the AI to intelligently gather information, process it, and generate comprehensive responses or actions. Each tool has a specific purpose and is chosen by the AI based on the user's query.
+The AI Agent Mode in Sikich Assistant has access to **14 specialized tools** registered in `core/agent/tools.py`. The agent picks which tool(s) to call based on the user's question, runs them (up to 5 calls per question), and uses the results to compose its answer. Tools fall into four groups: **search & file lookup**, **content analysis**, **document generation**, and **knowledge graph**.
 
 ## Why This Matters
-The ability of the AI to dynamically select and utilize specialized tools is what makes Agent Mode so powerful. It moves beyond simple pattern matching to genuine problem-solving. This modular approach allows the system to tackle a wide range of complex, multi-step queries, extending the AI's capabilities far beyond what a single language model could achieve. It ensures that the AI can interact with different parts of your document ecosystem to find the best possible information and formulate the most accurate and comprehensive answers.
+The agent's value comes from being able to do more than answer from a single retrieval. It can list what's in the collection, pull cached summaries instantly, run a side-by-side comparison, extract structured contract variables from a reference SOW, generate a brand-new document from a template, or traverse the knowledge graph to find every project for a given client. Each tool is a small, focused capability — combining them is what produces the assistant's ability to handle multi-step, document-aware requests.
 
 ## What Can Go Wrong
--   **Incorrect Tool Selection:** The AI might misinterpret the user's intent and choose an inappropriate tool, leading to irrelevant or failed responses.
--   **Tool Failure:** An individual tool might encounter an error (e.g., a search index is down, a database query fails), interrupting the agent's workflow.
--   **Inefficient Tool Chaining:** The AI might use too many tools or chain them in a sub-optimal order, leading to slow processing times.
--   **Limited Tool Scope:** If a user's query requires a capability not covered by any available tool, the AI will not be able to fully address the request.
--   **Data Access Issues:** A tool might be unable to access the necessary data due to permissions or configuration errors, causing it to fail.
--   **Misinterpretation of Tool Output:** The AI might incorrectly interpret the results returned by a tool, leading to errors in its subsequent reasoning or final answer.
+- **Wrong tool selection**: The agent might pick `search_documents` when the user wanted `list_files`, or vice versa, leading to mis-scoped answers. The system prompt in `core/agent/prompts.py` contains explicit guidance about when to use which tool to mitigate this.
+- **Tool-call cap reached**: The agent is limited to 5 tool calls per question (`MAX_TOOL_CALLS = 5`). For very broad multi-part questions it may have to truncate exploration.
+- **Graph tools unavailable**: If `COSMOS_GREMLIN_ENDPOINT` / `COSMOS_GREMLIN_KEY` are not configured, the four graph-based tools return an "unavailable" error.
+- **No structure metadata**: `extract_document_structure` returns `has_structure=False` for documents indexed before the SmartChunker upgrade. Reprocessing with `process_name="chunking", target_version="v2_smart_headers"` fixes this.
+- **Anonymized mode restrictions**: When the user toggles anonymized mode, tools that touch original (non-anonymized) files return an explicit "not anonymized" error rather than leaking content.
 
-## All 14 AI tools explained for business users
+---
 
-The AI agent within the Sikich Assistant can dynamically select and utilize a variety of specialized tools to fulfill complex requests. These tools empower the AI to perform specific actions, gather information, and interact with various parts of the system.
+## All 14 AI Tools Explained
 
-Here's a breakdown of the types of tools available to the AI, along with examples:
+The list below is the actual `ALL_TOOLS` array in `core/agent/tools.py`. The order is the order the agent sees them.
 
-### Category: Search & Retrieval Tools
-These tools are designed to efficiently locate relevant information within the vast document repository.
+### Category 1: Search & File Lookup
 
-1.  **Document Search Tool**
-    *   **Description:** Finds documents or specific sections (chunks) that are highly relevant to a query.
-    *   **When AI uses it:** When a question requires finding specific facts, figures, or contexts directly from stored documents.
-    *   **Example Question:** "What were the key takeaways from the Q3 earnings report for 2025?"
+#### 1. `search_documents`
+- **What it does**: Runs a hybrid (semantic + keyword) search across all indexed document chunks. Returns the most relevant chunks with their filename, page number, content, and a view URL.
+- **Key parameters**:
+  - `query` *(required)* — the search query
+  - `k` — how many chunks to return (default 10)
+  - `exhaustive=True` — overrides `k` to **40** for "list all" / "what have we done" coverage queries
+  - `doc_category` — restrict the search to one document type (e.g. `"SOW"`, `"MSA"`, `"Meeting Notes"`)
+  - `file_filter` — substring match on filename
+- **When the agent uses it**: The default tool for any factual question that needs document content.
+- **Example user question**: *"What are the deliverables in our latest engagement with Acme Law?"*
 
-2.  **Metadata Filter Tool**
-    *   **Description:** Filters documents based on their associated metadata, such as date ranges, authors, document types, or custom tags.
-    *   **When AI uses it:** When the user's query specifies criteria related to document properties rather than just content.
-    *   **Example Question:** "Show me all contracts with 'Client X' that were signed last year."
+#### 2. `list_files`
+- **What it does**: Lists every document in the collection with filename, file type, size, tags, upload date, and file hash. Optionally filters by tag.
+- **Key parameters**: `tags` — list of tag strings to filter on (acts as AND across tags).
+- **When the agent uses it**: When the user asks "what documents do we have?" or wants an inventory before drilling deeper.
+- **Example user question**: *"Show me everything tagged 'Q1-2025'."*
 
-3.  **Advanced Semantic Search Tool**
-    *   **Description:** Understands the meaning and intent behind a query, finding conceptually similar documents even if exact keywords aren't present.
-    *   **When AI uses it:** For nuanced questions where direct keyword matches might be insufficient, or for exploring broader topics.
-    *   **Example Question:** "Find documents discussing strategies for improving customer satisfaction."
+#### 3. `get_file_info`
+- **What it does**: Returns full metadata for one specific file: size, upload date, tags, chunk count, blob name, status, client name, both summaries, and the full extracted-entities JSON.
+- **Key parameters**: `filename` *or* `file_hash` (one is required).
+- **When the agent uses it**: When a question is scoped to a single named document and needs metadata, not content.
+- **Example user question**: *"When was 'Acme MSA v3.docx' uploaded and what's its client?"*
 
-### Category: Analysis & Extraction Tools
-These tools help the AI process and make sense of the information it finds.
+### Category 2: Content Analysis
 
-4.  **Summarization Tool**
-    *   **Description:** Generates concise summaries of lengthy documents or specific sections.
-    *   **When AI uses it:** When asked for an overview of a document, or to condense large amounts of text into key points.
-    *   **Example Question:** "Provide a summary of the 'Project Phoenix' kickoff meeting notes."
+#### 4. `compare_documents`
+- **What it does**: Searches each named document for content relevant to a query, then returns a side-by-side block of the matching chunks per file. Designed for 2–5 documents.
+- **Key parameters**: `query` (what to compare), `file_names` (list of filenames).
+- **When the agent uses it**: For "compare X vs Y" or "what's different between these" questions.
+- **Example user question**: *"Compare the payment terms in 'Acme SOW Phase 1' and 'Acme SOW Phase 2'."*
 
-5.  **Entity Extraction Tool**
-    *   **Description:** Identifies and extracts specific entities (e.g., names, organizations, dates, locations, product names) from text.
-    *   **When AI uses it:** To pull out key data points from documents, especially for populating forms or creating structured reports.
-    *   **Example Question:** "List all companies mentioned in the 'Annual Market Analysis' report."
+#### 5. `summarize_document`
+- **What it does**: Generates a **fresh** LLM summary of a specific document by retrieving up to 20 of its chunks and prompting the smart model. Slower than the cached variant.
+- **Key parameters**: `filename`, `summary_type` — one of `"brief"` (2–3 sentences), `"detailed"` (full paragraph), `"bullets"` (structured key points).
+- **When the agent uses it**: When the user asks for a summary in a specific style, or when the cached summary is missing or stale.
+- **Example user question**: *"Summarize 'Acme Project Plan.pdf' in bullet form."*
 
-6.  **Sentiment Analysis Tool**
-    *   **Description:** Determines the emotional tone (positive, negative, neutral) expressed in a piece of text.
-    *   **When AI uses it:** To gauge public or client perception from feedback forms, reviews, or communications.
-    *   **Example Question:** "What is the overall sentiment regarding the new software release from customer feedback documents?"
+#### 6. `get_precomputed_summary`
+- **What it does**: Reads the **cached** `short_summary` and `long_summary` (and the structured `extracted_entities` JSON) from `FileMetadata`. No LLM call, no chunk retrieval — instant.
+- **Key parameters**: `filename` *or* `file_hash`.
+- **When the agent uses it**: For "what is this document about?" — the fast path, used in preference to `summarize_document` whenever a cached summary already exists.
+- **Example user question**: *"What's 'Q1 Risk Register.docx' about?"*
 
-7.  **Comparison Tool**
-    *   **Description:** Analyzes two or more documents or data points and identifies their similarities and differences.
-    *   **When AI uses it:** For comparative analysis of proposals, reports, or product specifications.
-    *   **Example Question:** "Compare the key features of Product A vs. Product B based on their respective brochures."
+#### 7. `extract_sow_variables`
+- **What it does**: Pulls structured business variables out of an existing reference document so a new one can be generated "like it." Different `focus_area` values use different prompts and different retrieval queries.
+- **Key parameters**:
+  - `filename` *(required)*
+  - `focus_area` — one of `"billing and scope"` (default — services, hours, rates, scope items, out-of-scope, client responsibilities), `"project summary"` (project name, client, objectives, timeline, milestones, stakeholders), `"financial terms"` (total value, payment schedule, billing rate, currency, invoicing), or any other free-form string
+- **When the agent uses it**: When the user says "create a new SOW like the Acme one" — the agent extracts the source variables, then asks the user only what should change.
+- **Example user question**: *"Generate a new SOW similar to 'Acme Phase 1 SOW' but for Beta Corp."*
 
-### Category: Generation Tools
-These tools enable the AI to create new content based on available information.
+#### 8. `extract_document_structure`
+- **What it does**: Returns the H1/H2/H3 outline of a document by reading header metadata that `SmartChunker` writes onto every chunk. **No LLM call, no blob download.** Returns a list of sections plus a formatted markdown outline string.
+- **Key parameters**: `filename` *(required)*, `include_content_preview` (optional — adds a 150-char preview to each section).
+- **When the agent uses it**: Right before `extract_sow_variables` when a user asks for a doc "like X" — knowing the structure helps the agent pick which sections to extract from. Also used directly when a user asks "what sections does this document have?".
+- **Returns**: `has_structure=False` for documents indexed before SmartChunker (the doc needs reprocessing to populate header metadata).
+- **Example user question**: *"What sections are in 'Acme MSA.docx'?"*
 
-8.  **Document Generation Tool**
-    *   **Description:** Populates a predefined template with extracted or provided data to create a new document.
-    *   **When AI uses it:** When asked to generate standard documents like contracts, reports, or personalized letters.
-    *   **Example Question:** "Generate a service agreement for 'New Client Inc.' using the standard template."
+### Category 3: Document Generation
 
-9.  **Report Generation Tool**
-    *   **Description:** Compiles information from multiple sources into a structured report format.
-    *   **When AI uses it:** For creating custom reports that aggregate data from various documents.
-    *   **Example Question:** "Create a quarterly project status report for 'Project Alpha' summarizing progress and risks."
+#### 9. `list_templates`
+- **What it does**: Lists the available DOCX templates from `templates/docx/` with their schemas (`templates/schemas/*.json`).
+- **Key parameters**: none.
+- **When the agent uses it**: As the first step in any document-generation flow, so the agent knows what templates exist and what variables each one needs.
+- **Example user question**: *"What kinds of documents can you generate?"*
 
-10. **Presentation Generation Tool**
-    *   **Description:** Automatically generates presentation slides (e.g., PowerPoint) based on provided content and a template.
-    *   **When AI uses it:** For quickly creating slide decks from research documents or summaries.
-    *   **Example Question:** "Create a short presentation summarizing the Q1 marketing campaign results."
-    *(Note: This is a NEW capability from the `ppt_v1` feature branch.)*
+#### 10. `generate_document`
+- **What it does**: Takes a template ID and a dictionary of variables, fills the template, uploads the result to blob storage, and returns a download URL. Validates required variables before generating.
+- **Key parameters**: `template_id`, `variables` (dict matching the template's schema), `output_format` (default `"docx"`).
+- **When the agent uses it**: As the final step in a document-generation flow, after `list_templates` and (typically) `extract_sow_variables`.
+- **Example user question**: *"Generate the Beta Corp SOW we just discussed."*
 
-### Category: Knowledge Graph Tools
-These tools interact directly with the system's Knowledge Graph to explore relationships and uncover deeper insights.
+### Category 4: Knowledge Graph (Cosmos DB Gremlin — optional)
 
-11. **Graph Query Tool**
-    *   **Description:** Queries the Knowledge Graph to find relationships between entities (clients, projects, technologies).
-    *   **When AI uses it:** When a question requires understanding connections between different pieces of information or identifying dependencies.
-    *   **Example Question:** "Which projects are associated with 'Client Y' and which technologies do they use?"
+These four tools require `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY` to be configured. If the graph isn't available, each returns an "unavailable" error instead of a result.
 
-12. **Relationship Discovery Tool**
-    *   **Description:** Identifies new or previously unstated relationships between entities within documents and suggests adding them to the Knowledge Graph.
-    *   **When AI uses it:** To enrich the Knowledge Graph further and uncover new insights from newly processed documents.
-    *   **Example Question:** "Are there any new inferred connections between 'Supplier Z' and 'Project Omega'?"
+#### 11. `run_graph_query`
+- **What it does**: Executes a raw Gremlin traversal against the knowledge graph and returns the results as JSON.
+- **Key parameters**: `gremlin_query` — a Gremlin string.
+- **When the agent uses it**: For arbitrary graph questions that don't fit the higher-level helpers below.
+- **Example user question**: *"List every Technology vertex in the graph."*
 
-### Other Specialized Tools
+#### 12. `get_client_overview`
+- **What it does**: Given a client name, traverses the graph and returns all `Document`, `Project`, and `Technology` vertices connected to that client.
+- **Key parameters**: `client_name`.
+- **When the agent uses it**: For "tell me everything we have on Client X" questions — much faster and more complete than vector search for relationship-style queries.
+- **Example user question**: *"What projects and technologies do we have for Acme Law?"*
 
-13. **Anonymization Tool**
-    *   **Description:** Replaces sensitive information (names, companies, etc.) in text or documents with generic placeholders.
-    *   **When AI uses it:** When asked to provide information in an anonymized format, or before sharing potentially sensitive data externally.
-    *   **Example Question:** "Provide an anonymized summary of the client feedback, redacting all personal names."
+#### 13. `find_similar_projects`
+- **What it does**: Given a technology name, returns every document that uses it, plus the client each of those documents belongs to.
+- **Key parameters**: `technology`.
+- **When the agent uses it**: For "have we done this with X before?" questions.
+- **Example user question**: *"What past projects used Filevine?"*
 
-14. **Document Reprocessing Tool**
-    *   **Description:** Triggers a re-analysis and re-enrichment of existing documents, applying the latest AI models and processing techniques.
-    *   **When AI uses it:** When the system determines an existing document's insights are outdated or need an update based on new capabilities.
-    *   **Example Question:** "Re-enrich all documents related to 'Project Gamma' with the latest entity extraction models."
+#### 14. `get_collection_insights`
+- **What it does**: Aggregates the entire collection — total docs, unclassified docs (no client), per-client doc counts, technology counts, missing summaries, recent uploads — and asks the LLM to write a short narrative of the patterns and gaps.
+- **Key parameters**: none.
+- **When the agent uses it**: For collection-level questions — "what do we have?", "give me an overview", "what's missing?", "what's our most common tech?".
+- **Example user question**: *"Give me a health check of the document collection."*
 
-These tools provide the AI agent with a powerful and flexible set of capabilities, allowing it to adapt to diverse user requests and intelligently navigate the complex information landscape of the Sikich Assistant.
+---
+
+## How the Agent Decides Which Tool to Use
+
+The decision is driven entirely by the system prompt in `core/agent/prompts.py`, which tells the LLM what each tool is for and gives explicit "use X over Y when..." rules. Some of the most important rules:
+
+- **Cached summary first**: prefer `get_precomputed_summary` over `summarize_document` whenever possible (faster, no LLM cost).
+- **Structure-then-variables for "like X" doc generation**: call `extract_document_structure` before `extract_sow_variables` so the agent knows the source sections.
+- **Exhaustive mode for coverage questions**: when the user says "list all" or "what have we done" set `search_documents(exhaustive=True)` to retrieve up to 40 chunks instead of 10.
+- **Graph for relationships**: prefer `get_client_overview` and `find_similar_projects` over vector search for client/technology relationship questions.
+
+The agent loop is capped at **5 tool calls per question** (`MAX_TOOL_CALLS = 5`), so the system prompt also nudges the LLM to plan which tools to use up-front rather than chaining many small calls.
+
+---
+
+## A Note on PowerPoint Generation
+
+A PowerPoint generator (`abhinav-docs/ppt_generator/`) is under active development as a separate workstream. It is **not** currently exposed as an agent tool — i.e., the assistant cannot generate slide decks from a chat message today. When the feature ships and is wired into `ALL_TOOLS`, it will be added to this reference.
+
+---
+
+## Capabilities That Are NOT Currently Tools
+
+To set expectations — these are **not** agent tools today, despite being plausible features:
+
+- **Sentiment analysis** — no sentiment tool, no sentiment field on `FileMetadata`.
+- **Entity extraction as a callable tool** — entity extraction runs only at *ingestion time* (`IngestService._extract_and_save_entities`). The agent can read the cached results via `get_precomputed_summary` or `get_file_info`, but it cannot trigger fresh extraction.
+- **Dynamic graph extraction as a callable tool** — same as above; runs at ingestion time only.
+- **Anonymization as a per-request tool** — anonymization is a session-wide *mode* the user toggles, not a tool the agent calls per response.
+- **Document reprocessing as a callable tool** — reprocessing is the `POST /api/reprocess` HTTP endpoint, used by users/admins out-of-band. The agent has no way to invoke it.
+- **Free-form report generation** — the only generation path is the DOCX-template-based `generate_document` tool.

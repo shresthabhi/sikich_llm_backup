@@ -1,6 +1,6 @@
-# Metadata & Tagging: Organizing Your Documents
+# Metadata & Tagging: The File Record Schema
 
-This guide explains what information the system collects about your documents and how you can organize them using tags.
+This guide is the field-level reference for what's stored about every file. It complements `data_enrichment.md` — that doc explains the **process** (the AI steps that fill in summaries, entities, classification, graph). This doc explains the **schema** (every field, what sets it, and how it's used to find and organize files).
 
 ---
 
@@ -8,408 +8,206 @@ This guide explains what information the system collects about your documents an
 
 | Capability | Business value |
 |---|---|
-| **Automatic core metadata capture** (filename, size, type, uploader, timestamp) | Zero data-entry overhead per upload — the system records everything an audit needs without anyone typing |
-| **AI-generated summaries and entities** | Skim 100 documents in the time it takes to read one — analysts spot the right files before opening any |
-| **Tags (manual + AI-suggested)** | Custom organizing dimensions per team (client, project, status) — finds documents the way *your* business thinks |
-| **Bulk tagging** | Reorganize 1,000 documents in one click instead of opening each one |
-| **Custom fields** | Domain-specific categorization (matter type, fiscal period, contract status) without code changes |
-| **Tag-based search** | Combine intent (`financial` + `2024` + `ACME`) into precise filters — narrows 10,000 docs to 5 in seconds |
-| **Audit trail** | Tracks who changed what and when — supports compliance reviews and recovery from mistakes |
-
-Bottom line: metadata is the difference between "we have the document somewhere" and "here's the answer in 3 seconds."
+| **Automatic core metadata capture** (filename, size, type, hash, timestamp) | Zero data-entry overhead per upload — the system records everything an inventory needs without anyone typing |
+| **AI-generated summaries and structured entities** | Skim hundreds of documents in the time it takes to read one — analysts spot the right files before opening any. Set by the enrichment pipeline (see `data_enrichment.md`) |
+| **Tags (manual)** | Custom organizing dimensions per team — finds documents the way *your* business thinks |
+| **Bulk tagging** | Reorganize many documents in one call instead of opening each one |
+| **`custom_fields` JSON slot** | Free-form key/value extensions per file — store anything domain-specific without a schema change |
+| **Search by tag, filename, file type, status, or date range** | Combine filters precisely — narrow the library to a focused working set in one query |
 
 ---
 
 ## What is Metadata?
 
-**Metadata** is "data about data" — information about your documents beyond the actual content.
+**Metadata** is "data about data" — information about a file beyond the actual content. In this system, all of it lives on a single Pydantic model: `FileMetadata` (`core/models/metadata.py`), which is persisted as one row per file in Azure Table Storage (partition key = `file_hash`, row key = `upload_timestamp`).
 
-### Analogy: Library System
-
-```
-In a physical library:
-─────────────────────
-Book = Document
-Title = Filename
-Author = Uploader
-Publication date = Upload timestamp
-Catalog card = Metadata record
-Dewey decimal code = Tags/Categories
-Library index = Search index
-```
+Every API endpoint that returns information about a file is reading this single record.
 
 ---
 
-## Automatic Metadata Collection
+## The Full `FileMetadata` Schema
 
-When you upload a document, the system automatically collects this information:
+The fields below are exhaustive — these are every field on the model. They're grouped by **how they get populated**.
 
-### Core Information
+### 1. Auto-Set at Upload (the ingest pipeline writes these)
 
-| Field | What It Is | Example | Set By |
-|-------|-----------|---------|--------|
-| **File Hash** | Unique fingerprint | `a3d7f2e1b4c8` | System (automatic) |
-| **Original Filename** | Your file's name | `Q1_2024_Financial_Report.pdf` | Auto-captured |
-| **File Size** | How large the file is | `2.3 MB` | Auto-captured |
-| **File Type** | Format of document | `PDF`, `DOCX`, `XLSX`, `TXT` | Auto-detected |
-| **Upload Timestamp** | When it was uploaded | `2024-04-21 14:30:00` | System (automatic) |
-| **Uploader** | Who uploaded it | `john.smith@company.com` | System (automatic) |
+These fields are set by `IngestService.ingest_and_index()` before any AI work happens. None of them require user input.
 
-### Content Information
+| Field | What It Is | Example |
+|---|---|---|
+| `file_hash` | SHA-256 fingerprint of the file bytes — used for dedup | `"a3d7f2e1b4c8…"` |
+| `original_filename` | The filename the user uploaded | `"Q1_2024_Financial_Report.pdf"` |
+| `file_size` | File size in bytes | `2415616` |
+| `file_type` | Format detected from the extension | `"PDF"`, `"DOCX"`, `"XLSX"`, `"TXT"` |
+| `upload_timestamp` | UTC ISO timestamp when the upload was processed | `"2026-04-21T14:30:00"` |
+| `blob_name` | Path of the file in Azure Blob Storage | `"a3d7…_Q1_Report.pdf"` |
+| `chunk_ids` | IDs of every chunk written to the search index for this file | `["chunk_001", "chunk_002", …]` |
+| `processing_versions` | Dict tracking which enrichment steps have run and at what version | `{"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"}` |
+| `status` | Processing state. Real values: `"pending"` (default), `"indexed"` (success), `"failed"` (error path) | `"indexed"` |
+| `error_message` | Populated only when `status == "failed"` | `""` |
+| `uploader` | Free-text uploader identifier; passed in by the caller. The project has no end-user auth, so this is empty by default unless an upstream caller fills it | `""` |
 
-| Field | What It Is | Example | Set By |
-|-------|-----------|---------|--------|
-| **Short Summary** | Quick overview | "Q1 2024 financial results showing 15% revenue growth" | AI (automatic) |
-| **Long Summary** | Detailed summary | "[Detailed 5-paragraph summary]" | AI (automatic) |
-| **Extracted Entities** | Key people, places, organizations, dates | People: ["John Smith", "Jane Doe"], Organizations: ["ACME Corp"], Dates: ["2024-Q1"] | AI (automatic) |
-| **Chunk Count** | Number of pieces | `47 chunks` | System (automatic) |
-| **Processing Versions** | Which enrichment steps completed | `{chunking: v2, summary: v1, entities: v1}` | System (automatic) |
+### 2. AI-Generated by the Enrichment Pipeline
 
-### Optional Information
+These are populated by `IngestService` enrichment steps after indexing. **For the *how* and *why*, see `data_enrichment.md`** — this section just lists what fields exist.
 
-| Field | What It Is | Set By | Example |
-|-------|-----------|--------|---------|
-| **Tags** | Custom labels you assign | Manual or AI-suggested | `["financial", "2024", "quarterly"]` |
-| **Custom Fields** | Extra metadata you define | Manual input | `{"client": "ACME", "project": "ABC"}` |
-| **Document Type** | What kind of document | Manual or AI-detected | `SOW` (Statement of Work), `RFP` (Request for Proposal), `Contract`, etc. |
-| **Status** | Processing state | System | `processed`, `enriched`, `archived` |
+| Field | Set By | What It Stores |
+|---|---|---|
+| `short_summary` | `_generate_and_save_summary` (fast LLM, ~3 sentences) | Plain text |
+| `long_summary` | `_generate_and_save_summary` (fast LLM, 2–3 paragraphs) | Plain text |
+| `extracted_entities` | `_extract_and_save_entities` (fast LLM, fixed JSON schema) | Dict with the **10 SOW-tuned fields**: `client_name`, `project_name`, `technologies`, `total_value`, `effective_date`, `billing_rates`, `billing_type`, `key_deliverables`, `project_duration`, `payment_terms`. Note: this is **not** generic NER (people / orgs / locations / dates) |
+| `client_name` | Promoted top-level from `extracted_entities.client_name` | String — promoted to a top-level field so the file list can sort/filter by client without unpacking JSON |
+| `document_category` | `_classify_document_type` (fast LLM, single classification call) | One of exactly 11 values: `"SOW"`, `"MSA"`, `"Change Order"`, `"Meeting Notes"`, `"NDA"`, `"Proposal"`, `"Invoice"`, `"Data Map"`, `"Risk Register"`, `"Training Material"`, `"Other"` |
 
----
+### 3. Anonymization Fields (set when anonymization runs)
 
-## Tags: Organizing Your Documents
+| Field | What It Stores |
+|---|---|
+| `anonymized_blob_name` | Path of the anonymized copy in Blob Storage |
+| `anonymized_chunk_ids` | IDs of anonymized chunks in the search index |
+| `anonymization_stats` | Dict with counts of replacements applied |
 
-### What Are Tags?
+The anonymization toggle in the UI flips a session-wide mode that, in turn, applies a search filter `is_anonymized eq 'true'` on the chunk index — there's no per-document "is this anonymized?" boolean on `FileMetadata` itself; the presence of `anonymized_blob_name` is the marker.
 
-Tags are **custom labels** you assign to documents to organize them. Think of them like post-it notes.
+### 4. User-Set Fields (the manual organization layer)
 
-```
-One document can have multiple tags:
+| Field | Set By | What It Stores |
+|---|---|---|
+| `tags` | `update_file_tags()`, `bulk_tag_files()` — **manual only** | List of arbitrary strings. There is **no AI tag suggestion** in this system; tags are added entirely by users |
+| `custom_fields` | `update_custom_fields()` (merge semantics — new keys merge with existing) | Free-form `Dict[str, Any]`. No schema, no UI form builder, no typed fields — just a JSON blob. Store any domain-specific keys you want |
 
-📄 "Q1_Financial_Report.pdf"
-   ├─ 📌 Tag: "financial"
-   ├─ 📌 Tag: "2024"
-   ├─ 📌 Tag: "quarterly"
-   ├─ 📌 Tag: "ACME Corp"
-   └─ 📌 Tag: "reviewed"
-```
+### 5. Generated-Document Fields (only populated for documents the system *creates* from a template)
 
-### Types of Tags
+When `generate_document` produces a new DOCX from a template, the resulting file is saved with these extra fields:
 
-#### 1. **Category Tags** (What is it?)
-```
-Examples: "financial", "legal", "technical", "marketing", "proposal"
-Use: Organize by content type
-```
+| Field | What It Stores |
+|---|---|
+| `document_id` | Unique ID for the generated document |
+| `template_id` | Which template was used |
+| `generation_date` | When it was generated |
+| `client_name` | Client this was generated for |
+| `document_type` | The template's document type label (note: this is a **separate field** from `document_category`, which is the auto-classifier output) |
+| `variables_used` | The variables passed into the template, serialized |
 
-#### 2. **Time Period Tags** (When?)
-```
-Examples: "2024", "Q1", "January", "fiscal-2024"
-Use: Find documents from specific time periods
-```
-
-#### 3. **Client/Project Tags** (Who/What?)
-```
-Examples: "client-ACME", "project-migration", "project-ABC"
-Use: Group documents by client or project
-```
-
-#### 4. **Status Tags** (What state?)
-```
-Examples: "draft", "approved", "archived", "confidential", "review-needed"
-Use: Track document status and approvals
-```
-
-#### 5. **Custom Tags** (Anything else)
-```
-Examples: "high-priority", "risk-identified", "contract-signed"
-Use: Domain-specific organization
-```
-
-### Tag Management
-
-#### Adding Tags to Documents
-
-```mermaid
-graph LR
-    A["View Document"] -->|"Click tag icon"| B["Tag Panel Opens"]
-    B -->|"Select existing"| C["Add Existing Tag"]
-    B -->|"Create new"| D["Create New Tag"]
-    C --> E["Tag Applied"]
-    D --> E
-    E --> F["Search by Tag"]
-
-    style F fill:#c8e6c9
-```
-
-#### Bulk Tagging
-
-For multiple documents at once:
-
-```
-Select Documents → Apply Tags → All updated instantly
-
-Benefits:
-Fast organization
-Consistent naming
-Group-level operations
-```
-
-### Search by Tags
-
-```
-Examples of tag-based searches:
-─────────────────────────────
-
-"Show me all documents tagged 'financial'"
-→ Returns all financial documents regardless of filename
-
-"Find documents with both 'ACME' AND '2024' tags"
-→ Returns only ACME documents from 2024
-
-"Find documents tagged 'review-needed'"
-→ Returns all documents awaiting review
-```
+> **Common confusion:** `document_category` and `document_type` are **two different fields**. `document_category` is set by the AI classifier on every uploaded document. `document_type` is set only when the system generates a document from a template, and it reflects the template's label. If you're filtering uploaded documents by type, you want `document_category`.
 
 ---
 
-## Metadata Display & Usage
+## Tags: The Manual Organization Layer
 
-### Where You See Metadata
+Tags are arbitrary strings. The model stores them as `List[str]` on each file. No vocabulary is enforced — `"Financial"`, `"financial"`, and `"finance"` are all distinct tags.
 
-```
-Document List View:
-──────────────────
-[📄] Q1_Report.pdf
-     ├─ Uploaded: 2024-04-21
-     ├─ Size: 2.3 MB
-     ├─ Tags: [financial] [2024] [ACME]
-     ├─ Summary: "Q1 results show..."
-     └─ Status: Processed
+### Tag Operations
 
-Document Detail View:
-────────────────────
-Title: Q1_Financial_Report.pdf
-Type: PDF (2.3 MB)
-Uploaded: April 21, 2024, 2:30 PM
-Uploader: john.smith@company.com
-Summary: [Full summary displayed]
-Key People: John Smith, Jane Doe
-Organizations: ACME Corp, XYZ Inc
-Dates: Q1 2024, Jan-Mar 2024
-Tags: [financial] [2024] [ACME] [quarterly] [approved]
-Chunks: 47 meaningful pieces
-```
+| Operation | API | Backed by |
+|---|---|---|
+| Set tags on one file | `POST /api/documents/{file_hash}/tags` | `FileService.update_file_tags()` |
+| Apply tags to many files at once | `POST /api/documents/bulk-tag` | `FileService.bulk_tag_files()` (merges into each file's existing list) |
+| Filter the file list by tags | `GET /api/documents?tags=…` | `FileService.list_files(tags=...)` |
+| Search by tags + other filters | `GET /api/documents/search?tags=…` | `FileService.search_files()` |
 
-### Filtering & Search
+### Naming a Tag Strategy
 
-```mermaid
-graph TB
-    A["Search Options"]
+Because there's no enforced vocabulary, consistency is a team convention, not a system feature. Practical patterns that have worked:
 
-    A --> B["By Filename"]
-    A --> C["By Tags"]
-    A --> D["By Date Range"]
-    A --> E["By Document Type"]
-    A --> F["By Content<br/>Full-text search"]
-    A --> G["By Metadata<br/>Custom fields"]
+| Purpose | Pattern | Example |
+|---|---|---|
+| Group by client | `client-<name>` | `"client-acme"` |
+| Group by year/period | `<period>` | `"2024"`, `"q1-2025"` |
+| Group by status | `<status>` | `"reviewed"`, `"draft"` |
+| Mark needing action | `needs-<x>` | `"needs-review"`, `"needs-approval"` |
 
-    B --> H["Combined Results"]
-    C --> H
-    D --> H
-    E --> H
-    F --> H
-    G --> H
-
-    H --> I["Filtered Document List"]
-
-    style I fill:#c8e6c9
-```
+Stick to lowercase + hyphens to avoid the case-sensitivity trap.
 
 ---
 
-## How the System Suggests Tags
+## `custom_fields`: The Free-Form Extension Slot
 
-The system can automatically suggest tags using AI:
+Where tags are good for one-dimensional labels, `custom_fields` is for **structured key/value data** specific to your domain. It's a `Dict[str, Any]` — anything JSON-serializable goes.
 
-```mermaid
-sequenceDiagram
-    actor User
-    User->>System: Upload document
-    System->>ContentAnalysis: Analyze document
-    ContentAnalysis-->>System: Document is financial report<br/>From Q1 2024<br/>About ACME Corp
-    System-->>User: Suggested tags: "financial", "2024", "ACME"
-    User->>System: Accept all / Pick some / Ignore
-    alt User accepts
-        System->>Database: Store tags
-    else User customizes
-        System->>Database: Store custom tags
-    else User ignores
-        System->>Database: No tags applied
-    end
+```python
+# Example: storing legal-domain fields on a contract
+custom_fields = {
+    "matter_type": "License Agreement",
+    "jurisdiction": "Delaware",
+    "renewal_date": "2027-01-15",
+    "effective_date": "2024-01-15",
+    "primary_attorney": "jdoe@firm.com",
+    "monetary_value": 500000
+}
 ```
+
+### How to set custom fields
+
+`MetadataRepository.update_custom_fields(file_hash, custom_fields)` merges the new dict into whatever's already there — existing keys are overwritten, missing keys are preserved. It's a partial update, not a replace.
+
+### What `custom_fields` does NOT provide
+
+- ❌ No typed UI (no date pickers, dropdowns, currency widgets)
+- ❌ No schema validation — `{"renewal_date": "not a date"}` will save fine
+- ❌ No search-by-custom-fields. `search_files` does **not** filter on `custom_fields` keys; the field is a payload that round-trips through API responses but isn't indexed for query
+
+If you need to search by a custom field, use **tags** instead — those are filterable.
 
 ---
 
-## Custom Metadata Fields
+## How Metadata Is Used to Find Files
 
-Beyond standard tags, you can define custom fields:
+There are two distinct retrieval paths in the system, and they use different metadata fields.
 
-### Example: Legal Documents
+### Path 1: The file list / search (metadata-only, no semantic search)
 
-```
-Custom Fields for Legal Documents:
-──────────────────────────────────
-- Client: [Text field]
-- Matter Type: [Dropdown: Contract, License, IP, etc.]
-- Jurisdiction: [Text field]
-- Effective Date: [Date field]
-- Renewal Date: [Date field]
-- Attorney: [Person field]
-- Status: [Dropdown: Draft, Signed, Archived]
-```
+Used by the `/documents` page and any UI that lists or filters files. Backed by `FileService.search_files()`, which queries Azure Table Storage directly.
 
-### Example: Financial Documents
+| Filter | Real parameter | Notes |
+|---|---|---|
+| Filename substring | `q` | Case-insensitive substring match on `original_filename` |
+| Tags | `tags` (list) | Files that have all the tags |
+| File type | `file_type` | E.g. `"pdf"`, `"docx"` |
+| Status | `status` | One of the real status values: `pending`, `indexed`, `failed` |
+| Date range | `date_from`, `date_to` | ISO date strings, applied to `upload_timestamp` |
+| Sort | `sort_by`, `sort_order` | Default: `upload_timestamp desc` |
+| Pagination | `page`, `page_size` | Default page size 20 |
 
-```
-Custom Fields for Financial Documents:
-──────────────────────────────────────
-- Fiscal Period: [Dropdown: Q1, Q2, Q3, Q4]
-- Year: [Number]
-- Department: [Dropdown]
-- Budget Amount: [Currency]
-- Status: [Dropdown: Draft, Approved, Closed]
-```
+What this path **cannot** filter on: `custom_fields`, `client_name`, `document_category`, `extracted_entities` contents.
 
----
+### Path 2: RAG retrieval inside the chat assistant (semantic + metadata pre-filter)
 
-## Metadata Workflow: From Automatic to Manual
+Used when the assistant answers a question. Hybrid search runs over chunk content; metadata is applied as a pre-filter on the chunk index. See `search_and_retrieval.md` for full detail.
 
-```mermaid
-sequenceDiagram
-    actor User
-    User->>System: Upload Document
-
-    activate System
-    System->>Auto: Automatic Analysis
-    Auto-->>System: Extract metadata automatically
-    Auto-->>System: Suggest tags
-
-    System-->>User: Display auto-metadata & suggestions
-    User->>User: Review suggestions
-
-    alt User approves
-        User->>System: Accept suggestions
-        System->>Database: Save all metadata
-    else User customizes
-        User->>System: Edit tags / Add custom fields
-        System->>Database: Save custom metadata
-    else User skips
-        System->>Database: Save only automatic metadata
-    end
-
-    deactivate System
-
-    System-->>User: Document ready for search
-```
+| Filter | Where it's enforced |
+|---|---|
+| `document_category` | OData filter on the chunk index (`AdvancedRetriever`) — the agent's `search_documents(doc_category="SOW")` parameter routes here |
+| `is_anonymized` | OData filter on the chunk index — flipped by anonymized-mode |
+| `file_filter` (filename substring) | Post-retrieval filter applied after hybrid search |
 
 ---
 
-## Metadata Updates Over Time
+## Updates Over Time
 
-### When Metadata Changes
+| Event | What changes on `FileMetadata` |
+|---|---|
+| Upload completes | All Auto-Set + AI-Generated fields written |
+| User edits tags | `tags` overwritten |
+| User edits custom fields | `custom_fields` merged (existing keys preserved) |
+| Reprocessing job runs (`POST /api/reprocess`) | Just the field(s) for that step are re-written, plus the matching key in `processing_versions` |
+| Anonymization job runs | Anonymization fields are written; original fields untouched |
+| File deleted | The whole row is deleted; chunks are deleted from the search index; blobs are deleted from storage |
 
-| Event | What Updates | When |
-|-------|-------------|------|
-| **Document reprocessed** | Summaries, entity extraction | Reprocessing job runs |
-| **New enrichment** | Custom fields added | Manually by user |
-| **Tag added/removed** | Tags updated | Immediately |
-| **Reranking** | Search relevance updated | Every search |
-| **Deletion** | All metadata removed | On delete |
+`FileMetadata` is stored as a single row per file — there is **no per-document audit log or change history**. Updates overwrite. If you need an audit of changes, that would be a new feature.
 
-### Metadata History
-
-The system keeps records of:
-- When metadata was created
-- When it was modified
-- Who made changes (if tracked)
-- What changed
-
-This helps with:
-- 🔍 Audit trails
-- 📊 Understanding evolution
-- 🔄 Recovery if needed
+(There is a `job_history_service.py` that logs long-running reprocessing/anonymization *jobs*, but that's job-level history, not per-document field history.)
 
 ---
 
-## Best Practices for Tagging
+## Where This Doc Ends and `data_enrichment.md` Begins
 
-### DO's
-
-| Practice | Benefit | Example |
-|----------|---------|---------|
-| **Use consistent names** | Easy to find and group | Always use "client-ACME" not "ACME client" or "acme" |
-| **Use meaningful tags** | Self-explanatory organization | "high-risk" is better than "hr" |
-| **Combine tags** | Powerful filtering | "ACME" + "2024" + "contract" |
-| **Use hierarchies** | Organized structure | "project-ABC:phase-1" |
-| **Review tags periodically** | Keep organized | Monthly cleanup of unused tags |
-
-### ❌ DON'Ts
-
-| Mistake | Why to avoid | Better approach |
-|--------|-------------|-----------------|
-| **Overly specific tags** | Hard to remember, hard to reuse | "John-Smith-ACME-Jan-2024" → "ACME" + "2024" |
-| **Vague tags** | Hard to understand | "important" → "high-priority" or "client-critical" |
-| **Mixed naming styles** | Inconsistent, hard to find | "financial" + "Finance" + "fin" → use one style |
-| **Too many tags per document** | Loses effectiveness | 3-5 tags per document is optimal |
-| **Unused tags** | Clutters the system | Regularly clean up old tags |
-
----
-
-## Integration With Search & AI
-
-### How Metadata Powers Search
-
-```
-User Query: "Find all financial documents from ACME in 2024"
-
-Processing:
-───────────
-1. Content Search: Look for "financial", "ACME", "2024" in content
-2. Tag Search: Find documents tagged with these
-3. Metadata Search: Check custom fields
-4. Combine results
-5. Rank by relevance
-6. Return top results
-
-Result: Fast, accurate results combining all metadata types
-```
-
-### How Metadata Powers AI Features
-
-```
-AI Features                    Metadata Used
-─────────────────             ──────────────
-Smart Document Generation  →  Document type, custom fields
-Entity Recognition         →  Extracted entities
-Relationship Discovery     →  Tags, metadata connections
-Contextualized Answers     →  All metadata for context
-Insight Analytics          →  Metadata patterns
-```
-
----
-
-## Key Takeaways
-
-**Automatic capture** — Core metadata collected automatically
-
-**Smart suggestions** — AI recommends tags
-
-**Flexible tagging** — Create tags that make sense for you
-
-**Powerful searching** — Find documents by content or metadata
-
-**Custom fields** — Add domain-specific metadata as needed
-
-**Audit trail** — Track changes over time
-
-**Integration** — Metadata powers all advanced features
+| Question | Doc |
+|---|---|
+| "What's stored about my file?" | This doc |
+| "How do I tag or search files?" | This doc |
+| "How does the AI generate the summary?" | `data_enrichment.md` |
+| "What does the AI extract from my document?" | `data_enrichment.md` |
+| "How is the knowledge graph built?" | `data_enrichment.md` |
+| "How is the document classified?" | `data_enrichment.md` |
+| "How does the chat search find chunks?" | `search_and_retrieval.md` |
