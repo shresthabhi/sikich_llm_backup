@@ -86,6 +86,8 @@ async def upload_documents_stream(
         content = await f.read()
         file_adapters.append(UploadFileAdapter(f.filename or "unnamed", content))
 
+    job_svc = getattr(orch, "job_history_service", None)
+
     def event_generator():
         q: Queue = Queue()
         SENTINEL = object()
@@ -98,10 +100,30 @@ async def upload_documents_stream(
         def processing_thread() -> None:
             total = len(file_adapters)
             counts = {"processed": 0, "skipped": 0, "failed": 0}
-            q.put({"type": "start", "total": total})
+
+            # Create persistent job record
+            job_id = None
+            if job_svc:
+                try:
+                    filenames = ", ".join(a.name for a in file_adapters[:3])
+                    desc = f"Upload {total} file(s): {filenames}" + ("..." if total > 3 else "")
+                    job_id = job_svc.create_job("upload", desc, total)
+                except Exception:
+                    pass
+
+            q.put({"type": "start", "total": total, "job_id": job_id})
 
             for i, adapter in enumerate(file_adapters, 1):
                 q.put({"type": "file_start", "index": i, "total": total, "name": adapter.name})
+
+                if job_svc and job_id:
+                    try:
+                        job_svc.update_progress(
+                            "upload", job_id, current=i, current_item=adapter.name,
+                        )
+                    except Exception:
+                        pass
+
                 try:
                     result = orch.ingest_service._process_single_file(
                         adapter, tags_list, i, total,
@@ -125,7 +147,25 @@ async def upload_documents_stream(
                     q.put({"type": "file_done", "name": adapter.name,
                            "status": "failed", "error": result.get("message", "Unknown error")})
 
-            q.put({"type": "summary", **counts})
+                if job_svc and job_id:
+                    try:
+                        job_svc.update_progress(
+                            "upload", job_id,
+                            items_processed=counts["processed"],
+                            items_failed=counts["failed"],
+                            items_skipped=counts["skipped"],
+                        )
+                    except Exception:
+                        pass
+
+            # Complete the job record
+            if job_svc and job_id:
+                try:
+                    job_svc.complete_job("upload", job_id, result_summary=counts)
+                except Exception:
+                    pass
+
+            q.put({"type": "summary", "job_id": job_id, **counts})
             q.put(SENTINEL)
 
         thread = threading.Thread(target=processing_thread, daemon=True)

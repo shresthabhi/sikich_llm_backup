@@ -183,6 +183,7 @@ class EnhancedAzureRAGOrchestrator:
             blob_repo=self.blob_repo,
             vector_store=self.vector_store,
             graph_repo=self.graph_repo,
+            search_client=self.search_client,
         )
         
         self.reprocessing_service = ReprocessingService(
@@ -260,8 +261,6 @@ class EnhancedAzureRAGOrchestrator:
             self.anonymizer_v2 = anon_v2
             self.name_list_service.set_mapping_table_name(self.settings.anonymization_mapping_table)
             self.name_list_service.llm_extraction_enabled = self.settings.llm_extraction_enabled
-            # Wire name_list_service into ingest_service for auto-discovery during upload
-            self.ingest_service.name_list_service = self.name_list_service
             self.logger.info("Anonymization V2 (EntityDetectionPipeline) + NameListService initialized")
         except Exception as e:
             self.logger.warning(f"Failed to initialize Anonymization V2: {e}")
@@ -280,6 +279,24 @@ class EnhancedAzureRAGOrchestrator:
             self.logger.info("JobHistoryService initialized")
         except Exception as e:
             self.logger.warning(f"Failed to initialize JobHistoryService: {e}")
+
+        # Initialize Presentation Service (optional — requires presentation modules)
+        self.presentation_service = None
+        try:
+            from .repositories.presentation_repository import PresentationRepository
+            from .services.presentation_service import PresentationService
+            pres_repo = PresentationRepository(
+                connection_string=self.settings.azure_storage_connection_string,
+                table_name=self.settings.presentations_table,
+                container_name=self.settings.presentations_container,
+            )
+            self.presentation_service = PresentationService(
+                llm_provider=self.llm_provider,
+                repository=pres_repo,
+            )
+            self.logger.info("PresentationService initialized")
+        except Exception as e:
+            self.logger.warning(f"PresentationService not available: {e}")
 
         self.logger.info("EnhancedAzureRAGOrchestrator initialization complete")
 

@@ -229,7 +229,6 @@ export type UploadStepId =
   | "hash"
   | "extract"
   | "upload"
-  | "anonymize"
   | "chunk"
   | "summary"
   | "entities"
@@ -264,7 +263,7 @@ export interface UploadSessionState {
 }
 
 export interface UploadEventHandler {
-  onStart: (total: number, fileNames: string[]) => void;
+  onStart: (total: number, fileNames: string[], jobId?: string | null) => void;
   onFileStart: (name: string, index: number, total: number) => void;
   onStepStart: (name: string, step: string, label: string) => void;
   onStepDone: (name: string, step: string, output: string) => void;
@@ -274,6 +273,24 @@ export interface UploadEventHandler {
     extra?: { error?: string; chunks?: number; reason?: string },
   ) => void;
   onSummary: (processed: number, skipped: number, failed: number) => void;
+}
+
+export interface UploadJob {
+  job_id: string;
+  job_type: string;
+  status: "running" | "completed" | "failed";
+  description: string;
+  started_at: string;
+  updated_at: string;
+  completed_at: string;
+  progress_current: number;
+  progress_total: number;
+  current_item: string;
+  items_processed: number;
+  items_failed: number;
+  items_skipped: number;
+  error_message: string;
+  result_summary: Record<string, number>;
 }
 
 /* ── Agent Observability ──────────────────────────────── */

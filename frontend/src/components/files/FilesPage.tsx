@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from "react";
-import { useSearchDocuments } from "@/hooks/useDocuments";
+import { useSearchDocuments, useUploadJobPoller } from "@/hooks/useDocuments";
 import { useFileStore } from "@/stores/fileStore";
 import type { SearchParams } from "@/types/api";
 import { apiFetch } from "@/api/client";
@@ -17,6 +17,9 @@ export default function FilesPage() {
   const [insights, setInsights] = useState<Record<string, unknown> | null>(null);
   const devMode = useFileStore((s) => s.devMode);
   const toggleDevMode = useFileStore((s) => s.toggleDevMode);
+
+  // Poll for background upload jobs (catches uploads started before navigating away)
+  useUploadJobPoller();
 
   useEffect(() => {
     if (showInsights && !insights) {

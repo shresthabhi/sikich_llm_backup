@@ -1,5 +1,6 @@
 """Service for file management operations"""
 
+import json
 from typing import Any, List, Dict, Optional
 from langchain_community.vectorstores import AzureSearch
 
@@ -24,6 +25,7 @@ class FileService(BaseService):
         blob_repo: BlobRepository,
         vector_store: AzureSearch,
         graph_repo: Optional[GraphRepository] = None,
+        search_client: Optional[Any] = None,
     ):
         """
         Initialize file service with dependencies.
@@ -33,6 +35,7 @@ class FileService(BaseService):
             blob_repo: Repository for blob storage operations
             vector_store: Azure AI Search vector store (for chunk deletion)
             graph_repo: Optional Cosmos DB Gremlin graph repository
+            search_client: Optional raw Azure SearchClient for thorough chunk deletion
         """
         super().__init__("file_service")
 
@@ -40,6 +43,7 @@ class FileService(BaseService):
         self.blob_repo = blob_repo
         self.vector_store = vector_store
         self.graph_repo = graph_repo
+        self.search_client = search_client
 
     def list_files(self, tags: Optional[List[str]] = None) -> List[Dict]:
         """
@@ -66,9 +70,10 @@ class FileService(BaseService):
         Delete file from all storage locations.
 
         This performs a complete cleanup:
-        1. Deletes chunks from vector store
-        2. Deletes blob from storage
-        3. Deletes metadata from table storage
+        1. Deletes ALL chunks from Azure AI Search (full scan by file_hash)
+        2. Deletes blob(s) from storage (original + anonymized if present)
+        3. Deletes graph data (vertices + orphan cleanup)
+        4. Deletes metadata from table storage
 
         Args:
             file_hash: SHA-256 hash of the file to delete
@@ -82,7 +87,7 @@ class FileService(BaseService):
         self._log_operation_start("delete_file", file_hash=file_hash[:16])
 
         try:
-            # 1. Get metadata with chunk IDs
+            # 1. Get metadata
             metadata = self.metadata_repo.get_by_hash(file_hash)
             if not metadata:
                 raise ValueError(f"File with hash {file_hash} not found")
@@ -90,19 +95,18 @@ class FileService(BaseService):
             filename = metadata.get('original_filename', 'Unknown')
             self.logger.info(f"Deleting file: {filename}")
 
-            # 2. Delete from vector store
-            chunk_count = len(metadata.get('chunk_ids', []))
-            self.logger.info(f"Deleting {chunk_count} chunks from vector store")
-            for chunk_id in metadata.get('chunk_ids', []):
+            # 2. Delete ALL chunks from Azure AI Search (thorough scan)
+            if self.search_client:
                 try:
-                    # Attempt to delete by document_id
-                    self.vector_store.delete([chunk_id])
-                    self.logger.debug(f"Deleted chunk: {chunk_id}")
+                    deleted_count = self._delete_all_chunks_from_index(file_hash)
+                    self.logger.info(f"Deleted {deleted_count} chunks from search index for: {filename}")
                 except Exception as e:
-                    # Fallback: mark for manual cleanup
-                    self.logger.warning(f"Could not delete chunk {chunk_id}: {e}")
+                    self.logger.warning(f"Full index scan deletion failed for {file_hash}, falling back to chunk_ids: {e}")
+                    self._delete_chunks_by_ids(metadata)
+            else:
+                self._delete_chunks_by_ids(metadata)
 
-            # 3. Delete from blob storage
+            # 3. Delete blob(s) from storage
             self.blob_repo.delete(metadata['blob_name'])
             self.logger.info(f"Deleted blob: {metadata['blob_name']}")
 
@@ -133,7 +137,7 @@ class FileService(BaseService):
                 except Exception as e:
                     self.logger.warning(f"Could not delete graph data for {file_hash}: {e}")
 
-            # 5. Delete metadata
+            # 5. Delete metadata (last — so retries are possible if earlier steps fail)
             self.metadata_repo.delete(file_hash)
             self.logger.info(f"Successfully deleted file: {filename}")
 
@@ -143,6 +147,48 @@ class FileService(BaseService):
 
         except Exception as e:
             raise self._handle_error("delete_file", e, file_hash=file_hash[:16])
+
+    def _delete_all_chunks_from_index(self, file_hash: str) -> int:
+        """Delete all Azure AI Search documents belonging to a file_hash.
+
+        Scans the entire index, parses the JSON metadata field, and deletes
+        all chunks (original + anonymized) matching the file_hash.
+        """
+        ids_to_delete = []
+        for result in self.search_client.search(
+            search_text="*",
+            select=["id", "metadata"],
+        ):
+            raw_meta = result.get("metadata") or "{}"
+            try:
+                meta = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
+            except Exception:
+                meta = {}
+            if meta.get("file_hash") == file_hash:
+                ids_to_delete.append(result["id"])
+
+        if not ids_to_delete:
+            self.logger.info(f"No index chunks found for {file_hash[:8]}")
+            return 0
+
+        batch_size = 1000
+        deleted = 0
+        for i in range(0, len(ids_to_delete), batch_size):
+            batch = [{"id": id_} for id_ in ids_to_delete[i : i + batch_size]]
+            self.search_client.delete_documents(documents=batch)
+            deleted += len(batch)
+
+        return deleted
+
+    def _delete_chunks_by_ids(self, metadata: dict) -> None:
+        """Fallback: delete chunks using chunk_ids from metadata."""
+        chunk_count = len(metadata.get('chunk_ids', []))
+        self.logger.info(f"Deleting {chunk_count} chunks from vector store (by chunk_ids)")
+        for chunk_id in metadata.get('chunk_ids', []):
+            try:
+                self.vector_store.delete([chunk_id])
+            except Exception as e:
+                self.logger.warning(f"Could not delete chunk {chunk_id}: {e}")
 
     def update_file_tags(self, file_hash: str, tags: List[str]) -> bool:
         """
