@@ -249,6 +249,21 @@ def search_documents(
     return APIResponse.ok(result)
 
 
+# ---- GET /api/documents/tags -------------------------------------------
+
+@router.get("/tags", response_model=APIResponse)
+def list_all_tags():
+    """Return a sorted list of all unique tags across the entire document collection."""
+    orch = get_orchestrator()
+    files = orch.list_files()
+    tag_set: set[str] = set()
+    for f in files:
+        for t in (f.get("tags") or []):
+            if t:
+                tag_set.add(t)
+    return APIResponse.ok(sorted(tag_set))
+
+
 # ---- GET /api/documents/insights ---------------------------------------
 
 @router.get("/insights", response_model=APIResponse)

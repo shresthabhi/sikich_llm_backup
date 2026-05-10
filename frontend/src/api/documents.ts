@@ -39,6 +39,12 @@ export function searchDocuments(
   return apiFetch<PaginatedDocuments>(`/documents/search?${qs}`);
 }
 
+/* ── Tags ─────────────────────────────────────────────── */
+
+export function listAllTags(): Promise<string[]> {
+  return apiFetch<string[]>("/documents/tags");
+}
+
 /* ── Upload ───────────────────────────────────────────── */
 
 export function uploadDocuments(

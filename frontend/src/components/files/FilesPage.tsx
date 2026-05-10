@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from "react";
-import { useSearchDocuments, useUploadJobPoller } from "@/hooks/useDocuments";
+import { useSearchDocuments, useUploadJobPoller, useAllTags } from "@/hooks/useDocuments";
 import { useFileStore } from "@/stores/fileStore";
 import type { SearchParams } from "@/types/api";
 import { apiFetch } from "@/api/client";
@@ -30,6 +30,7 @@ export default function FilesPage() {
   }, [showInsights, insights]);
   const [params, setParams] = useState<SearchParams>({
     q: "",
+    tags: "",
     file_type: "",
     status: "",
     sort_by: "upload_timestamp",
@@ -39,6 +40,7 @@ export default function FilesPage() {
   });
 
   const { data, isLoading } = useSearchDocuments(params);
+  const { data: availableTags = [] } = useAllTags();
 
   const setParam = useCallback(
     <K extends keyof SearchParams>(key: K, value: SearchParams[K]) => {
@@ -117,9 +119,12 @@ export default function FilesPage() {
           fileType={params.file_type ?? ""}
           status={params.status ?? ""}
           sortBy={params.sort_by ?? "upload_timestamp"}
+          tag={params.tags ?? ""}
+          availableTags={availableTags}
           onFileTypeChange={(v) => setParam("file_type", v)}
           onStatusChange={(v) => setParam("status", v)}
           onSortByChange={(v) => setParam("sort_by", v)}
+          onTagChange={(v) => setParam("tags", v)}
         />
       </div>
 
