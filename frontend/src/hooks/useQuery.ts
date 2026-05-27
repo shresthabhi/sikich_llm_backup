@@ -12,6 +12,7 @@ export function useAsk() {
     appendToken,
     finalizeStream,
     addStep,
+    patchMessageContent,
     setLoading,
     setAbortController,
     messages,
@@ -32,7 +33,13 @@ export function useAsk() {
         anonymized: anonymizedMode,
       };
 
-      const msgId = startStreamingMessage();
+      // Anonymized mode: backend suppresses token stream and only emits a
+      // single redacted answer_patch at the end. Show a placeholder so the
+      // user isn't staring at a blank bubble.
+      const placeholder = anonymizedMode
+        ? "🔒 Generating secure answer (PII redaction in progress)..."
+        : "";
+      const msgId = startStreamingMessage(placeholder);
 
       try {
         await streamQuery(
@@ -43,6 +50,8 @@ export function useAsk() {
           (err) => appendToken(msgId, `\n\nError: ${err}`),
           ctrl.signal,
           (step) => addStep(msgId, step),
+          // answer_patch: replace streamed tokens with guaranteed-redacted answer
+          (redacted) => patchMessageContent(msgId, redacted),
         );
       } catch (err) {
         // User-initiated abort — silent, no error shown

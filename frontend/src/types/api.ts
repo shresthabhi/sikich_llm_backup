@@ -326,4 +326,8 @@ export interface ChatMessage {
   sources?: SourceItem[];
   steps?: AgentStep[];
   timestamp: number;
+  /** True while showing a placeholder (e.g. anonymized-mode "Generating secure
+   *  answer..." text shown until the redacted answer_patch arrives). Replaced
+   *  on first appendToken or patchMessageContent. */
+  isPlaceholder?: boolean;
 }

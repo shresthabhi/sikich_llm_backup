@@ -308,7 +308,10 @@ Answer (be specific, cite sections or figures when present):"""
         """Stream agent query with real-time steps and LLM token streaming.
 
         Yields:
-            Tuples of (token, sources, step) -- exactly one is non-None per yield.
+            Tuples of (token, sources, step, answer_patch) — exactly one is
+            non-None per yield.  ``answer_patch`` is emitted once at the very
+            end of an anonymized-mode stream and carries the fully-redacted
+            final answer that should replace any streamed tokens in the UI.
         """
         from ..agent.agent_executor import RAGAgent, AgentStep
 
@@ -330,14 +333,17 @@ Answer (be specific, cite sections or figures when present):"""
                 anonymized_only=anonymized_only,
             ):
                 if isinstance(item, AgentStep):
-                    yield (None, None, item)
+                    yield (None, None, item, None)
                 elif isinstance(item, tuple):
                     event_type, data = item
                     if event_type == "token":
-                        yield (data, None, None)
+                        yield (data, None, None, None)
                     elif event_type == "sources":
-                        # Suppress sources in anonymized mode
-                        yield (None, [] if anonymized_only else data, None)
+                        # Suppress source view URLs in anonymized mode
+                        yield (None, [] if anonymized_only else data, None, None)
+                    elif event_type == "answer_patch":
+                        # Redacted final answer — forward to caller
+                        yield (None, None, None, data)
         except Exception as e:
             self.logger.error(f"Streaming agent failed: {e}", exc_info=True)
-            yield (f"Error: {str(e)}", None, None)
+            yield (f"Error: {str(e)}", None, None, None)

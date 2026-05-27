@@ -23,3 +23,11 @@ GEMINI.md
 
 /notebooks/
 /Files/
+
+*.sw?
+
+# Graphify output
+graphify-out/
+
+# My notes
+my_notes.md

@@ -45,10 +45,51 @@ class DocumentGenerator:
             if not template_schema:
                 raise ValueError(f"Template not found: {template_id}")
 
-            # 2. Validate variables
+            # 1b. Auto-fill fields that have generators (don't fail strict
+            #     validation for these — _prepare_context will fill them).
+            variables = dict(variables)  # immutable: don't mutate caller's dict
+            if not variables.get('sow_number'):
+                variables['sow_number'] = self._generate_sow_number()
+            if not variables.get('effective_date'):
+                variables['effective_date'] = datetime.now().strftime('%B %d, %Y')
+
+            # 2. Validate variables — strict: required must be non-empty
             is_valid, missing = self.template_manager.validate_variables(template_id, variables)
             if not is_valid:
-                raise ValueError(f"Missing required variables: {', '.join(missing)}")
+                raise ValueError(
+                    f"Missing or empty required variables: {', '.join(missing)}. "
+                    f"Template '{template_id}' needs all required fields filled. "
+                    f"Available fields: {[v.name for v in template_schema.variables]}"
+                )
+
+            # 2b. Surface unknown keys — silently dropped by docxtpl render. The
+            #     chat-path bug pattern: agent passes free-form keys like
+            #     "Record Types" that don't exist in the template, real fields
+            #     stay empty, renderer falls back to defaults → looks like
+            #     duplicate / wrong content in generated doc.
+            unknown = self.template_manager.get_unknown_keys(template_id, variables)
+            if unknown:
+                self.logger.warning(
+                    f"generate_document: dropping unknown keys not in template "
+                    f"'{template_id}' schema: {unknown}. "
+                    f"These values will NOT appear in the generated document."
+                )
+
+            # 2c. Duplicate-value heuristic — two distinct vars holding identical
+            #     non-trivial string values usually means the user/agent pasted
+            #     the same content into two fields by mistake (test case:
+            #     Record Types == Record Count). Warn, don't block.
+            duplicates: dict[str, list[str]] = {}
+            for k, v in variables.items():
+                if isinstance(v, str) and len(v.strip()) >= 20:
+                    duplicates.setdefault(v.strip(), []).append(k)
+            collisions = {val: keys for val, keys in duplicates.items() if len(keys) > 1}
+            if collisions:
+                for val, keys in collisions.items():
+                    self.logger.warning(
+                        f"generate_document: same value in multiple fields "
+                        f"{keys} — likely a data-entry bug. value=\"{val[:60]}...\""
+                    )
 
             # 3. Perform calculations
             context = self._prepare_context(variables, template_schema)
@@ -93,14 +134,26 @@ class DocumentGenerator:
             # 10. Cleanup temp file
             temp_path.unlink()
 
-            return {
+            result: Dict[str, Any] = {
                 'success': True,
                 'blob_url': blob_url,
                 'filename': final_filename,
                 'template_id': template_id,
                 'generation_date': datetime.now().isoformat(),
-                'variables_used': variables
+                'variables_used': variables,
             }
+            if unknown:
+                result['warnings'] = result.get('warnings', [])
+                result['warnings'].append(
+                    f"Unknown keys ignored (not in template schema): {unknown}"
+                )
+            if collisions:
+                result['warnings'] = result.get('warnings', [])
+                for val, keys in collisions.items():
+                    result['warnings'].append(
+                        f"Fields {keys} share identical value — verify this is intentional."
+                    )
+            return result
 
         except Exception as e:
             self.logger.error(f"Document generation failed: {e}", exc_info=True)

@@ -8,7 +8,7 @@ sys.path.insert(0, ".")
 from docx import Document
 from lxml import etree
 
-TEMPLATE_PATH = "Files/Templates/3 - LegalTech - Managed Services (Monthly) SOW Template (vJun2025)_BU.docx"
+TEMPLATE_PATH = "Test_SOW_Meridian_CaseFlowPro_Migration_TEST2026001.docx"
 PLACEHOLDER_RE = re.compile(r"\{\{([^}]+)\}\}")
 
 
