@@ -304,9 +304,11 @@ def search_documents(query: str, k: int = 10, file_filter: Optional[str] = None,
             chunk_redaction_map = {}
 
     def _scrub(text: str) -> str:
-        if anonymized_only and chunk_redaction_map and text:
-            from .agent_executor import _apply_redaction
-            return _apply_redaction(text, chunk_redaction_map)
+        if anonymized_only and text:
+            if chunk_redaction_map:
+                from .agent_executor import _apply_redaction
+                return _apply_redaction(text, chunk_redaction_map)
+            return "[REDACTED]"
         return text
 
     # Format results (suppress view_url in anonymized mode)
