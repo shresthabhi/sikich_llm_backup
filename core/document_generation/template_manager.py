@@ -55,8 +55,13 @@ class TemplateManager:
                     template = TemplateSchema(**schema_data)
                     # Dup-check: same var.name twice in one template causes form
                     # overwrite + docx ambiguity. Fail fast at load time.
-                    var_names = [v.name for v in template.variables]
-                    dups = {n for n in var_names if var_names.count(n) > 1}
+                    seen: set[str] = set()
+                    dups: set[str] = set()
+                    for n in (v.name for v in template.variables):
+                        if n in seen:
+                            dups.add(n)
+                        else:
+                            seen.add(n)
                     if dups:
                         self.logger.error(
                             f"Template {template.template_id} has duplicate "
