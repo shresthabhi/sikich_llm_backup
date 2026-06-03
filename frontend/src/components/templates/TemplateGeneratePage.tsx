@@ -9,7 +9,11 @@ import {
   interpretMessage,
   generateFromTemplate,
 } from "@/api/templates";
-import type { TemplateDetail } from "@/types/api";
+import type {
+  TemplateDetail,
+  VariableValue,
+  VariableConflict,
+} from "@/types/api";
 
 interface ChatMsg {
   role: "user" | "assistant";
@@ -33,6 +37,9 @@ export default function TemplateGeneratePage() {
   const [generating, setGenerating] = useState(false);
   const [leftTab, setLeftTab] = useState<LeftTab>("chat");
   const [activeVarId, setActiveVarId] = useState<string | null>(null);
+  // Chat tried to overwrite already-filled variables with different values —
+  // user resolves each one (Accept = take new value, Reject = keep old).
+  const [conflicts, setConflicts] = useState<VariableConflict[]>([]);
   const [sidebarWidth, setSidebarWidth] = useState(320);
   const isDragging = useRef(false);
 
@@ -127,6 +134,20 @@ export default function TemplateGeneratePage() {
         }
         return merged;
       });
+      // Queue any chat-vs-existing conflicts for explicit Accept/Reject.
+      if (result.conflicts && result.conflicts.length > 0) {
+        setConflicts((prev) => {
+          const merged = [...prev];
+          for (const c of result.conflicts) {
+            const idx = merged.findIndex(
+              (x) => x.variable_id === c.variable_id,
+            );
+            if (idx >= 0) merged[idx] = c;
+            else merged.push(c);
+          }
+          return merged;
+        });
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -149,8 +170,77 @@ export default function TemplateGeneratePage() {
     }
   }, [input, templateId, sending, variables, messages]);
 
-  const handleValueChange = (varId: string, value: string) => {
-    setVariables((prev) => ({ ...prev, [varId]: value || undefined }));
+  // Manual sidebar edits are always unrestricted — no conflict prompt.
+  // For tables: a value is "empty" only when rows.length === 0. Rows that
+  // contain blank cells are still live (user is actively filling them in).
+  // Calling isEmpty=true on a non-empty row array was the root bug that
+  // discarded every "+Add row" click immediately.
+  const handleValueChange = (varId: string, value: VariableValue) => {
+    const isEmpty =
+      value === "" ||
+      value === undefined ||
+      (typeof value === "object" &&
+        "rows" in value &&
+        (value.rows?.length ?? 0) === 0);
+
+    setVariables((prev) => {
+      const next: Record<string, unknown> = {
+        ...prev,
+        [varId]: isEmpty ? undefined : value,
+      };
+
+      // Sync single-column table pairs (e.g. record_types ↔ record_count).
+      // When one 1-column table's row count changes, extend/trim all other
+      // 1-column tables in this template so they stay row-aligned.
+      if (!isEmpty && typeof value === "object" && "rows" in value && template) {
+        const thisVar = template.variables_schema.find(
+          (v) => v.variable_id === varId,
+        );
+        if ((thisVar?.table_columns?.length ?? 0) === 1) {
+          const newRowCount = value.rows?.length ?? 0;
+          template.variables_schema
+            .filter(
+              (v) =>
+                v.variable_id !== varId &&
+                v.type === "table" &&
+                (v.table_columns?.length ?? 0) === 1,
+            )
+            .forEach((linked) => {
+              const existing = prev[linked.variable_id] as
+                | { headers: string[]; rows: string[][] }
+                | undefined;
+              const existingRows = existing?.rows ?? [];
+              if (existingRows.length !== newRowCount) {
+                const cols = linked.table_columns!;
+                const synced = Array.from({ length: newRowCount }, (_, ri) =>
+                  existingRows[ri] ?? cols.map(() => ""),
+                );
+                next[linked.variable_id] = { headers: cols, rows: synced };
+              }
+            });
+        }
+      }
+
+      return next;
+    });
+  };
+
+  const resolveConflict = (c: VariableConflict, accept: boolean) => {
+    if (accept) {
+      setVariables((prev) => ({ ...prev, [c.variable_id]: c.new_value }));
+    }
+    setConflicts((prev) =>
+      prev.filter((x) => x.variable_id !== c.variable_id),
+    );
+  };
+
+  const formatConflictValue = (val: unknown): string => {
+    if (val == null) return "(empty)";
+    if (typeof val === "object" && "rows" in (val as Record<string, unknown>)) {
+      const rows = (val as { rows: string[][] }).rows ?? [];
+      return rows.map((r) => r.join(", ")).join(" | ") || "(empty table)";
+    }
+    return String(val);
   };
 
   const handleGenerate = async (allowPartial = false) => {
@@ -294,6 +384,48 @@ export default function TemplateGeneratePage() {
               )}
               <div ref={chatEndRef} />
             </div>
+
+            {/* Conflict resolution — chat tried to overwrite filled values */}
+            {conflicts.length > 0 && (
+              <div className="border-t border-amber-200 bg-amber-50 px-6 py-3 space-y-2">
+                <p className="text-xs font-semibold text-amber-800">
+                  Update existing value{conflicts.length > 1 ? "s" : ""}?
+                </p>
+                {conflicts.map((c) => (
+                  <div
+                    key={c.variable_id}
+                    className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <p className="font-medium text-gray-800">
+                      {c.display_name}
+                    </p>
+                    <p className="mt-0.5 text-gray-500">
+                      <span className="line-through">
+                        {formatConflictValue(c.old_value)}
+                      </span>
+                      <span className="mx-1">→</span>
+                      <span className="font-medium text-gray-800">
+                        {formatConflictValue(c.new_value)}
+                      </span>
+                    </p>
+                    <div className="mt-1.5 flex gap-2">
+                      <button
+                        className="rounded bg-green-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-green-700"
+                        onClick={() => resolveConflict(c, true)}
+                      >
+                        Accept
+                      </button>
+                      <button
+                        className="rounded border border-gray-300 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-600 hover:bg-gray-50"
+                        onClick={() => resolveConflict(c, false)}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Chat input */}
             <div className="border-t bg-white px-6 py-3">

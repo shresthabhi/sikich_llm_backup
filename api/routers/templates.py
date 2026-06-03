@@ -6,6 +6,7 @@ from api.dependencies import get_orchestrator
 from api.schemas.responses import APIResponse
 from api.schemas.templates import (
     InterpretRequest,
+    PreviewRequest,
     GenerateFromTemplateRequest,
     UpdateVariablesRequest,
 )
@@ -72,14 +73,20 @@ def get_template(template_id: str):
 # ------------------------------------------------------------------ #
 #  PREVIEW
 # ------------------------------------------------------------------ #
-@router.get("/{template_id}/preview", response_model=APIResponse)
-def get_template_preview(template_id: str):
-    """Return an HTML preview of the template with placeholder markers."""
+@router.post("/{template_id}/preview", response_model=APIResponse)
+def get_template_preview(template_id: str, body: PreviewRequest):
+    """Return a WYSIWYG HTML preview with the current values filled in.
+
+    POST (not GET) so the live variable values travel in the body; the
+    backend fills the doc with the SAME pipeline used for download.
+    """
     orch = get_orchestrator()
     if not orch.template_service:
         return APIResponse.fail("Template service not initialized")
 
-    result = orch.template_service.get_template_preview(template_id)
+    result = orch.template_service.get_template_preview(
+        template_id, variables=body.variables
+    )
     if not result:
         return APIResponse.fail(f"Template not found: {template_id}")
     return APIResponse.ok(result)

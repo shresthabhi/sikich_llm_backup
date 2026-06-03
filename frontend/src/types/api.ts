@@ -206,10 +206,27 @@ export interface UploadTemplateResponse {
   variable_count: number;
 }
 
+/** Multi-value (table) variable: dynamic rows of free-text string cells. */
+export interface TableValue {
+  headers: string[];
+  rows: string[][];
+}
+
+/** Canonical value a variable can hold: scalar string or a table object. */
+export type VariableValue = string | TableValue;
+
+export interface VariableConflict {
+  variable_id: string;
+  display_name: string;
+  old_value: unknown;
+  new_value: unknown;
+}
+
 export interface InterpretResponse {
   response: string;
   updated_variables: Record<string, unknown>;
   newly_filled: string[];
+  conflicts: VariableConflict[];
 }
 
 export interface GenerateFromTemplateResult {

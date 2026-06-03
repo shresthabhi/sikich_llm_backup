@@ -119,11 +119,18 @@ class TemplateService(BaseService):
     def get_template(self, template_id: str) -> Optional[Dict]:
         return self.template_repo.get(template_id)
 
-    def get_template_preview(self, template_id: str) -> Optional[Dict]:
-        """Generate an HTML preview of the template with placeholder markers.
+    def get_template_preview(
+        self,
+        template_id: str,
+        variables: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict]:
+        """Generate a WYSIWYG HTML preview of the template.
 
-        Each ``{{...}}`` placeholder is wrapped in a ``<span>`` with
-        ``data-var-id`` so the frontend can highlight on click.
+        Filled values are rendered into the document via the SAME
+        ``_render_filled_document`` pipeline used for download, so the preview
+        matches the downloaded ``.docx`` exactly. Any ``{{...}}`` placeholder
+        still unfilled is wrapped in a ``<span>`` with ``data-var-id`` so the
+        frontend can highlight on click.
         """
         tpl = self.template_repo.get(template_id)
         if not tpl:
@@ -160,6 +167,16 @@ class TemplateService(BaseService):
 
         try:
             doc = Document(tmp_path)
+
+            # WYSIWYG: fill the doc with current values using the SAME pipeline
+            # as download. Filled placeholders become plain text / populated
+            # tables / included-or-excluded conditional sections; unfilled ones
+            # keep their {{...}} and get marked as click-to-highlight spans below.
+            if variables:
+                self._render_filled_document(
+                    doc, variables, variables_schema, placeholder_map
+                )
+
             html_parts: List[str] = []
 
             # -- Text boxes (cover page) --
@@ -608,6 +625,10 @@ INSTRUCTIONS:
    Input: "| Name | Office | Email |\n| John | NYC | john@co.com |"
    Value: {{"headers": ["Name", "Office", "Email"], "rows": [["John", "NYC", "john@co.com"]]}}
    If the user describes the data in sentences (e.g., "the team includes John from NYC, email john@co.com"), structure it the same way.
+7. Each variable_id must receive its OWN distinct value. NEVER copy the same value into two different variables (e.g. do not put the same text in both a "record type" field and a "record count" field). If the user gave a value for only one variable, fill ONLY that variable and leave the others EMPTY — do not guess or mirror values across fields.
+8. For table variables, include ONLY the rows the user actually provided. NEVER duplicate, repeat, or pad rows to fill space. If the user gave two rows, return exactly two rows.
+9. NUMBER-WORD NORMALIZATION: when a value is a count or a numeric quantity, normalize spelled-out numbers to digits ("three" → "3", "four" → "4", "twenty" → "20"). Use the variable's description / column name to judge intent: a "record count" or "number of X" field is count-like → store "3" not "three". A plain free-text field that merely happens to contain a number-word stays as the user wrote it. Always store the result as a string.
+10. ORDERED ROW FILL: when the user gives a sequence of values for one table column (e.g. "record types are 30, 50, 60"), fill the table's `rows` in the SAME order given — first value → first row, second → second row, and so on. One value per row for that column.
 
 Return a JSON object with exactly these keys:
 - "response": Your natural language response to the user. Confirm what you filled, and ask about the next unfilled variables. Be conversational and brief. If all required variables are filled, congratulate them and suggest they can generate the document or fill optional variables.
@@ -618,26 +639,163 @@ Return a JSON object with exactly these keys:
 
 Return ONLY the JSON object, no markdown fences."""
 
-        try:
-            response = self.fast_llm.invoke(prompt)
+        # Use the smart model: complex multi-variable + table/conditional
+        # extraction (some uploaded templates have 20+ variables). The fast
+        # model copies values across fields and chokes on paste-everything
+        # messages, returning malformed JSON.
+        def _invoke_and_parse(p: str) -> Dict[str, Any]:
+            response = self.llm.invoke(p)
             content = response.content.strip()
             if content.startswith("```"):
                 content = re.sub(r"^```(?:json)?\s*", "", content)
                 content = re.sub(r"\s*```$", "", content)
+            return json.loads(content)
 
-            parsed = json.loads(content)
-            return {
-                "response": parsed.get("response", "I couldn't understand that. Could you try rephrasing?"),
-                "updated_variables": parsed.get("updated_variables", current_variables),
-                "newly_filled": parsed.get("newly_filled", []),
-            }
-        except Exception as e:
-            self.logger.error(f"interpret_message failed: {e}", exc_info=True)
-            return {
-                "response": "I had trouble understanding that. Could you try providing the information in a different way?",
-                "updated_variables": current_variables,
-                "newly_filled": [],
-            }
+        try:
+            parsed = _invoke_and_parse(prompt)
+        except Exception as first_err:
+            # One retry with a stricter JSON-only nudge before giving up.
+            self.logger.warning(f"interpret_message: first parse failed ({first_err}); retrying")
+            try:
+                retry_prompt = (
+                    prompt
+                    + "\n\nIMPORTANT: Your previous reply was not valid JSON. "
+                    "Return ONLY a single valid JSON object with the keys "
+                    "\"response\", \"updated_variables\", and \"newly_filled\". "
+                    "No prose, no markdown fences."
+                )
+                parsed = _invoke_and_parse(retry_prompt)
+            except Exception as second_err:
+                self.logger.error(f"interpret_message failed after retry: {second_err}", exc_info=True)
+                return {
+                    "response": (
+                        "I couldn't reliably read that. Try giving the values one "
+                        "at a time, or as 'Field name: value' pairs, and I'll fill them in."
+                    ),
+                    "updated_variables": current_variables,
+                    "newly_filled": [],
+                }
+
+        # ---- Sanitize the LLM output before trusting it ----
+        valid_ids = {v["variable_id"] for v in variables_schema}
+        table_ids = {v["variable_id"] for v in variables_schema if v.get("type") == "table"}
+
+        raw_updated = parsed.get("updated_variables") or current_variables
+        sanitized: Dict[str, Any] = {}
+        dropped_unknown: List[str] = []
+        for vid, val in raw_updated.items():
+            if vid not in valid_ids:
+                dropped_unknown.append(vid)
+                continue
+            if vid in table_ids:
+                cleaned = self._sanitize_table_value(val)
+                if cleaned is None:
+                    continue
+                val = cleaned
+            sanitized[vid] = val
+
+        if dropped_unknown:
+            self.logger.warning(
+                f"interpret_message: dropped unknown variable_ids not in schema: {dropped_unknown}"
+            )
+
+        # ---- Chat-overwrite conflict detection ----
+        # If chat proposes a DIFFERENT value for a variable that was ALREADY
+        # filled, do NOT auto-apply it. Surface it as a conflict so the user can
+        # Accept/Reject per variable in the UI. Brand-new and unchanged values
+        # still apply immediately. (Manual sidebar edits bypass this entirely —
+        # they never route through interpret_message.)
+        conflicts: List[Dict[str, Any]] = []
+        applied: Dict[str, Any] = {}
+        for vid, new_val in sanitized.items():
+            old_val = current_variables.get(vid)
+            if old_val not in (None, "", {}, []) and not self._values_equal(old_val, new_val):
+                conflicts.append({
+                    "variable_id": vid,
+                    "display_name": id_to_display.get(vid, vid),
+                    "old_value": old_val,
+                    "new_value": new_val,
+                })
+            else:
+                applied[vid] = new_val
+
+        # Carry forward previously-filled values that chat didn't touch, so the
+        # returned updated_variables stays a complete picture of filled state.
+        merged = deepcopy(current_variables)
+        merged.update(applied)
+        sanitized = merged
+
+        conflict_ids = {c["variable_id"] for c in conflicts}
+        newly_filled = [
+            vid for vid in (parsed.get("newly_filled") or [])
+            if vid in valid_ids and vid in applied and vid not in conflict_ids
+        ]
+
+        # Detect identical non-trivial values across distinct variables — the
+        # "Record Type == Record Count repeated with same info" bug. Per spec,
+        # keep both values but warn the user in the chat response.
+        value_to_ids: Dict[str, List[str]] = {}
+        for vid, val in sanitized.items():
+            if isinstance(val, str) and len(val.strip()) >= 3:
+                value_to_ids.setdefault(_normalize(val).lower(), []).append(vid)
+        dup_groups = [ids for ids in value_to_ids.values() if len(ids) > 1]
+
+        response_text = parsed.get("response", "I couldn't understand that. Could you try rephrasing?")
+        if dup_groups:
+            warnings = []
+            for ids in dup_groups:
+                names = [id_to_display.get(i, i) for i in ids]
+                warnings.append(
+                    f"⚠️ {', '.join(names)} currently have the same value — "
+                    f"please verify that's intentional before generating."
+                )
+            response_text = response_text.rstrip() + "\n\n" + "\n".join(warnings)
+
+        return {
+            "response": response_text,
+            "updated_variables": sanitized,
+            "newly_filled": newly_filled,
+            "conflicts": conflicts,
+        }
+
+    @staticmethod
+    def _values_equal(a: Any, b: Any) -> bool:
+        """Compare two variable values for equality, tolerant of scalar vs
+        table shapes and whitespace/smart-quote differences in strings."""
+        if isinstance(a, dict) or isinstance(b, dict):
+            return a == b
+        if isinstance(a, list) or isinstance(b, list):
+            return a == b
+        return _normalize(str(a)).lower() == _normalize(str(b)).lower()
+
+    @staticmethod
+    def _sanitize_table_value(val: Any) -> Optional[Dict[str, Any]]:
+        """Validate and clean a table variable value into {headers, rows}.
+
+        Drops malformed values, removes empty rows, and dedupes identical
+        rows (the LLM sometimes repeats rows to 'fill' a table).
+        """
+        if not isinstance(val, dict):
+            return None
+        headers = val.get("headers")
+        rows = val.get("rows")
+        if not isinstance(headers, list) or not isinstance(rows, list):
+            return None
+
+        seen = set()
+        deduped: List[Any] = []
+        for row in rows:
+            if not isinstance(row, list):
+                continue
+            key = tuple(str(c).strip() for c in row)
+            if all(c == "" for c in key):
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(row)
+
+        return {"headers": headers, "rows": deduped}
 
     # ------------------------------------------------------------------
     # Document generation
@@ -695,59 +853,34 @@ Return ONLY the JSON object, no markdown fences."""
         try:
             doc = Document(tmp_in_path)
 
-            # Build replacement map: raw placeholder text (with braces) → value
-            replacement_map = self._build_replacement_map(variables, schema, placeholder_map)
-
-            # Build table value map for table placeholders
-            table_values = {}
-            for var_id, raw_texts in placeholder_map.items():
-                val = variables.get(var_id)
-                if isinstance(val, dict) and "headers" in val and "rows" in val:
-                    for raw in raw_texts:
-                        table_values["{{" + raw + "}}"] = val
-
-            # Multi-paragraph replacements FIRST (before single-para, to avoid
-            # offset corruption from inner placeholder replacements)
-            self._replace_multiline_paragraphs(doc, replacement_map, table_values)
-
-            # Then single-paragraph placeholders
-            for para in doc.paragraphs:
-                self._replace_in_paragraph(para, replacement_map, schema, variables)
-
-            # Replace in tables
-            for table in doc.tables:
-                for row in table.rows:
-                    for cell in row.cells:
-                        for para in cell.paragraphs:
-                            self._replace_in_paragraph(para, replacement_map, schema, variables)
-
-            # Replace in headers/footers
-            for section in doc.sections:
-                if section.header:
-                    for para in section.header.paragraphs:
-                        self._replace_in_paragraph(para, replacement_map, schema, variables)
-                if section.footer:
-                    for para in section.footer.paragraphs:
-                        self._replace_in_paragraph(para, replacement_map, schema, variables)
-
-            # Replace in text boxes (Word shapes)
-            self._replace_in_textboxes(doc, replacement_map)
+            # Fill all placeholders via the SHARED renderer (same core the
+            # preview uses, guaranteeing the download looks exactly like the
+            # preview).
+            self._render_filled_document(doc, variables, schema, placeholder_map)
 
             # Save result
             with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp_out:
                 doc.save(tmp_out.name)
                 tmp_out_path = tmp_out.name
 
-            # Generate short output filename
-            client_name = variables.get("company_name", "Client")
-            # Shorten: take first 2 words max
-            client_short = "_".join(client_name.split()[:2]).replace(",", "")
+            # Generate short output filename. Fall back to the template name
+            # when company_name isn't part of this template's schema (e.g. the
+            # Archive Requirement Gathering template has no company_name var).
             date_part = datetime.now().strftime("%Y%m%d")
+            client_name = variables.get("company_name")
+            if client_name:
+                base = "_".join(str(client_name).split()[:2]).replace(",", "")
+                prefix = "SOW"
+            else:
+                tpl_name = tpl.get("name", "Document")
+                base = "_".join(str(tpl_name).split()[:3]).replace(",", "")
+                base = re.sub(r"[^A-Za-z0-9_]", "", base) or "Document"
+                prefix = "Doc"
             sow_num = variables.get("sow_number", "")
             if sow_num:
-                output_filename = f"SOW_{client_short}_{sow_num}_{date_part}.docx"
+                output_filename = f"{prefix}_{base}_{sow_num}_{date_part}.docx"
             else:
-                output_filename = f"SOW_{client_short}_{date_part}.docx"
+                output_filename = f"{prefix}_{base}_{date_part}.docx"
 
             # Upload to blob
             with open(tmp_out_path, "rb") as f:
@@ -784,6 +917,75 @@ Return ONLY the JSON object, no markdown fences."""
     # ------------------------------------------------------------------
     # Replacement helpers
     # ------------------------------------------------------------------
+
+    def _render_filled_document(
+        self,
+        doc: Document,
+        variables: Dict[str, Any],
+        schema: List[Dict],
+        placeholder_map: Dict[str, List[str]],
+    ) -> None:
+        """Fill every ``{{...}}`` placeholder in ``doc`` in place.
+
+        This is the SINGLE fill pipeline shared by both ``generate_from_template``
+        (which then saves the result as ``.docx``) and ``get_template_preview``
+        (which then renders HTML from the filled doc). Sharing it is what
+        guarantees the downloaded document looks exactly like the preview.
+
+        Variables with no value are left untouched, so their ``{{...}}``
+        placeholders survive — the preview renders those as click-to-highlight
+        spans, and partial generation leaves them per template intent.
+        """
+        # Some templates embed table placeholders DIRECTLY inside the cells of a
+        # static Word table (one ``{{Col}}`` per row), rather than as a single
+        # placeholder paragraph followed by an empty table. Fill those in place
+        # (positionally, with dynamic row growth) and exclude them from the
+        # adjacent-table path so they are not wiped.
+        intable_handled = self._fill_intable_table_vars(
+            doc, variables, schema, placeholder_map
+        )
+        eff_placeholder_map = {
+            k: v for k, v in placeholder_map.items() if k not in intable_handled
+        }
+
+        replacement_map = self._build_replacement_map(
+            variables, schema, eff_placeholder_map
+        )
+
+        # Build table value map for table placeholders
+        table_values: Dict[str, Any] = {}
+        for var_id, raw_texts in eff_placeholder_map.items():
+            val = variables.get(var_id)
+            if isinstance(val, dict) and "headers" in val and "rows" in val:
+                for raw in raw_texts:
+                    table_values["{{" + raw + "}}"] = val
+
+        # Multi-paragraph replacements FIRST (before single-para, to avoid
+        # offset corruption from inner placeholder replacements)
+        self._replace_multiline_paragraphs(doc, replacement_map, table_values)
+
+        # Then single-paragraph placeholders
+        for para in doc.paragraphs:
+            self._replace_in_paragraph(para, replacement_map, schema, variables)
+
+        # Replace in tables
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    for para in cell.paragraphs:
+                        self._replace_in_paragraph(para, replacement_map, schema, variables)
+
+        # Replace in headers/footers
+        for section in doc.sections:
+            if section.header:
+                for para in section.header.paragraphs:
+                    self._replace_in_paragraph(para, replacement_map, schema, variables)
+            if section.footer:
+                for para in section.footer.paragraphs:
+                    self._replace_in_paragraph(para, replacement_map, schema, variables)
+
+        # Replace in text boxes (Word shapes)
+        self._replace_in_textboxes(doc, replacement_map)
 
     def _build_replacement_map(
         self,
@@ -968,6 +1170,145 @@ Return ONLY the JSON object, no markdown fences."""
                         t_elem.text = str(val)
 
             tbl_elem.append(new_tr)
+
+    def _fill_intable_table_vars(
+        self,
+        doc,
+        variables: Dict[str, Any],
+        schema: List[Dict],
+        placeholder_map: Dict[str, List[str]],
+    ) -> set:
+        """Fill table variables whose ``{{...}}`` placeholders sit INSIDE the
+        cells of an existing Word table (one placeholder per data row), e.g. a
+        static ``Record Types | Record Count`` table.
+
+        For each such physical table the data rows are grown/shrunk to match the
+        longest filled column, then each cell is filled positionally
+        (``row i`` cell ← ``rows[i][col]``). Columns whose variable has no value
+        keep their ``{{...}}`` placeholder so the preview still shows them.
+
+        Returns the set of ``variable_id`` handled here so the caller excludes
+        them from the adjacent-table replacement path (which would otherwise wipe
+        the placeholder).
+        """
+        from copy import deepcopy
+
+        W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        T_TAG = f"{{{W_NS}}}t"
+        TC_TAG = f"{{{W_NS}}}tc"
+
+        schema_by_id = {v["variable_id"]: v for v in schema}
+
+        # Map full placeholder key -> (var_id, column_index within the variable).
+        key_to_varcol: Dict[str, tuple] = {}
+        for var_id, raws in placeholder_map.items():
+            vd = schema_by_id.get(var_id, {})
+            if vd.get("type") != "table":
+                continue
+            for raw in raws:
+                key_to_varcol.setdefault("{{" + raw + "}}", (var_id, 0))
+
+        if not key_to_varcol:
+            return set()
+
+        def _row_rows(var_id: str):
+            val = variables.get(var_id)
+            if isinstance(val, dict) and isinstance(val.get("rows"), list):
+                return val["rows"]
+            return None
+
+        def _tc_text(tc) -> str:
+            return "".join(t.text or "" for t in tc.iter(T_TAG))
+
+        def _set_tc_text(tc, value: str) -> None:
+            t_elems = list(tc.iter(T_TAG))
+            if not t_elems:
+                return
+            t_elems[0].text = value
+            for extra in t_elems[1:]:
+                extra.text = ""
+
+        handled: set = set()
+
+        for table in doc.tables:
+            tbl = table._tbl
+            trs = tbl.findall(f"{{{W_NS}}}tr")
+
+            # Indices of data rows that contain at least one table placeholder.
+            ph_indices = [
+                i
+                for i, tr in enumerate(trs)
+                if any(k in _tc_text(tr) for k in key_to_varcol)
+            ]
+            if not ph_indices:
+                continue
+
+            template_tr = trs[ph_indices[0]]
+
+            # Map column position -> placeholder key (from the template row).
+            tcs = template_tr.findall(TC_TAG)
+            col_key: Dict[int, str] = {}
+            for ci, tc in enumerate(tcs):
+                txt = _tc_text(tc)
+                match = next((k for k in key_to_varcol if k in txt), None)
+                if match:
+                    col_key[ci] = match
+
+            if not col_key:
+                continue
+
+            # Variables present in this physical table.
+            vars_here = {key_to_varcol[k][0] for k in col_key.values()}
+            filled = {vid: _row_rows(vid) for vid in vars_here if _row_rows(vid) is not None}
+
+            if not filled:
+                # Nothing filled — leave placeholders so the preview shows them.
+                continue
+
+            target_n = max((len(rows) for rows in filled.values()), default=0)
+            if target_n == 0:
+                continue
+
+            handled.update(vars_here)
+
+            anchor = (
+                trs[ph_indices[-1] + 1]
+                if ph_indices[-1] + 1 < len(trs)
+                else None
+            )
+
+            # Remove the original placeholder data rows.
+            for i in ph_indices:
+                tbl.remove(trs[i])
+
+            # Build & insert ``target_n`` filled rows in place.
+            for ri in range(target_n):
+                new_tr = deepcopy(template_tr)
+                new_tcs = new_tr.findall(TC_TAG)
+                for ci, key in col_key.items():
+                    if ci >= len(new_tcs):
+                        continue
+                    var_id, col = key_to_varcol[key]
+                    rows = variables.get(var_id, {}).get("rows") if isinstance(
+                        variables.get(var_id), dict
+                    ) else None
+                    if rows is None:
+                        # No value for this column — keep the placeholder.
+                        continue
+                    cell_val = ""
+                    if ri < len(rows):
+                        row = rows[ri]
+                        if isinstance(row, list):
+                            cell_val = str(row[col]) if col < len(row) else ""
+                        else:
+                            cell_val = str(row)
+                    _set_tc_text(new_tcs[ci], cell_val)
+                if anchor is not None:
+                    anchor.addprevious(new_tr)
+                else:
+                    tbl.append(new_tr)
+
+        return handled
 
     @staticmethod
     def _redistribute_text(runs, new_text: str) -> None:

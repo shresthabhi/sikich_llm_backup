@@ -49,8 +49,12 @@ export function getTemplateDetail(
 
 export function getTemplatePreview(
   templateId: string,
+  variables: Record<string, unknown> = {},
 ): Promise<{ html: string; template_id: string }> {
-  return apiFetch(`/templates/${templateId}/preview`);
+  return apiFetch(`/templates/${templateId}/preview`, {
+    method: "POST",
+    body: JSON.stringify({ variables }),
+  });
 }
 
 /* ── Delete ───────────────────────────────────────────── */
