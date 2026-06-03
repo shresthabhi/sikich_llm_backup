@@ -20,7 +20,7 @@
 
 ## Opening a PR
 
-1. Fork from `master` and make your changes.
+1. Create a branch from `master` and make your changes.
 2. Open a PR targeting the current `release/YYYY-MM-DD` branch (not `master` directly).
 3. Fill out the PR template — linked issue and test steps are required.
 4. Keep the PR focused: one ticket, one branch. No unrelated changes.
