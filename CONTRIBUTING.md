@@ -25,7 +25,11 @@
 3. Fill out the PR template — linked issue and test steps are required.
 4. Keep the PR focused: one ticket, one branch. No unrelated changes.
 
+NOTE:  For your ticket and/or PR, please consider using screenshots and small video recordings showing the code and what it now does.
+
 > When the team lead cuts a release, your PR will be retargeted from `master` to the `release/YYYY-MM-DD` branch. You don't need to do anything — just be aware your PR base may change before it is merged.
+
+
 
 ## PR Template
 
