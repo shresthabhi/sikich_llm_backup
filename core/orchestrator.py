@@ -477,6 +477,72 @@ class EnhancedAzureRAGOrchestrator:
         """
         return self.file_service.delete_file(file_hash)
 
+    def replace_file(self, old_file_hash: str, file, step_callback=None) -> Dict:
+        """
+        Replace an existing document with a new version of the same file.
+
+        Safe ordering: the NEW file is ingested first (its hash differs, so no
+        collision). Only after a successful ingest is the OLD document deleted
+        (chunks, blobs, graph, metadata). If the new ingest fails, the old
+        document is left untouched — the user never ends up with nothing.
+
+        Tags are carried over from the old document.
+
+        Args:
+            old_file_hash: hash of the document being replaced
+            file: file-like object (``.name`` / ``.getvalue()`` / ``.seek()``)
+            step_callback: optional per-step progress callback for SSE
+
+        Returns:
+            {'replaced': True, 'old_file_hash', 'new_file_hash', 'chunks'} on success.
+
+        Raises:
+            ValueError if the old document does not exist.
+        """
+        old_meta = self.file_service.metadata_repo.get_by_hash(old_file_hash)
+        if not old_meta:
+            raise ValueError(f"Document to replace not found: {old_file_hash}")
+
+        carried_tags = old_meta.get("tags") or []
+
+        # 1. Ingest the new version first (bypass the name-conflict check —
+        #    we already know this overwrites the old doc).
+        result = self.ingest_service._process_single_file(
+            file, carried_tags, 1, 1,
+            progress_callback=None,
+            step_callback=step_callback,
+            skip_conflict_check=True,
+        )
+
+        if result.get("status") != "processed":
+            # New ingest failed → leave the old document intact.
+            return {
+                "replaced": False,
+                "old_file_hash": old_file_hash,
+                "reason": result.get("reason", "ingest_failed"),
+                "message": result.get("message", "Failed to ingest the new version."),
+            }
+
+        new_hash = result.get("file_hash")
+
+        # 2. Delete the old document. Best-effort: the new doc is already live,
+        #    so a delete failure leaves an orphan, not data loss — log and go on.
+        if new_hash and new_hash != old_file_hash:
+            try:
+                self.file_service.delete_file(old_file_hash)
+            except Exception as e:
+                self.logger.warning(
+                    f"Replace: new version ingested but old {old_file_hash[:16]} "
+                    f"could not be deleted (orphan): {e}"
+                )
+
+        return {
+            "replaced": True,
+            "old_file_hash": old_file_hash,
+            "new_file_hash": new_hash,
+            "chunks": result.get("chunks", 0),
+        }
+
     def list_files(self, tags: Optional[List[str]] = None) -> List[Dict]:
         """
         List all uploaded files with optional tag filtering.
@@ -490,6 +556,10 @@ class EnhancedAzureRAGOrchestrator:
             List of file metadata dictionaries
         """
         return self.file_service.list_files(tags)
+
+    def rename_file(self, file_hash: str, new_filename: str) -> Dict:
+        """Relabel an existing document — content untouched. Delegates to FileService."""
+        return self.file_service.rename_file(file_hash, new_filename)
 
     def update_file_tags(self, file_hash: str, tags: List[str]) -> bool:
         """

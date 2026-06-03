@@ -118,8 +118,60 @@ class FileMetadataManager:
         except ResourceNotFoundError:
             return None
         except Exception as e:
-            print(f"Error retrieving metadata: {e}")
-            return None
+            # A transient Table Storage error must NOT look like "file not found" —
+            # the dedup path would then re-index an existing document. Bubble up.
+            print(f"Error retrieving metadata for {file_hash}: {e}")
+            raise
+
+    def get_files_by_filename(self, filename: str) -> List[Dict]:
+        """
+        Retrieve all stored files that share this document's *stem* — i.e.
+        the filename root regardless of extension. ``report.docx`` matches
+        an existing ``report.pdf`` because the user means the same logical
+        document; offering Replace there is the right behavior.
+
+        Matching is case-insensitive on the stem; extension is ignored.
+        Returns sorted most-recent first. May return multiple records.
+        """
+        stem, _ = os.path.splitext(filename)
+        stem_lower = stem.lower()
+
+        try:
+            # Azure Table Storage does not support startswith(). Emulate a
+            # prefix match with a ge/lt range: every "stem.ext" sorts in
+            # ['stem.', 'stem/') because '.'=0x2E and '/'=0x2F are adjacent.
+            safe_stem = stem.replace("'", "''")
+            if stem:
+                query_filter = (
+                    f"(original_filename ge '{safe_stem}.' and "
+                    f"original_filename lt '{safe_stem}/') or "
+                    f"original_filename eq '{safe_stem}'"
+                )
+            else:
+                query_filter = f"original_filename eq '{safe_stem}'"
+
+            entities = list(self.table_client.query_entities(query_filter))
+
+            # Tighten the server result to exact stem matches (case-insensitive),
+            # since startswith would also accept e.g. "report.draft.pdf" when
+            # uploading "report" or — across casings — "Report.pdf".
+            files: List[Dict] = []
+            for e in entities:
+                obj = FileMetadata.from_table_entity(e).to_dict()
+                stored_name = (obj.get("original_filename") or "")
+                stored_stem, _ = os.path.splitext(stored_name)
+                if stored_stem.lower() == stem_lower:
+                    files.append(obj)
+
+            files.sort(key=lambda x: x.get("upload_timestamp", ""), reverse=True)
+            return files
+
+        except Exception as e:
+            # Unlike list_all (best-effort), a failed lookup here must not be
+            # silently treated as "no conflict" — that would let a name clash
+            # through unnoticed. Bubble up so the caller can fail loudly.
+            print(f"Error retrieving metadata by filename '{filename}': {e}")
+            raise
 
     def list_all_files(self, tags: Optional[List[str]] = None) -> List[Dict]:
         """

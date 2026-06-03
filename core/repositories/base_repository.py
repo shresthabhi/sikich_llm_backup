@@ -53,6 +53,19 @@ class MetadataRepository(ABC):
         pass
 
     @abstractmethod
+    def find_by_filename(self, filename: str) -> List[Dict]:
+        """
+        Find all files whose original_filename matches exactly.
+
+        Args:
+            filename: Original filename to match
+
+        Returns:
+            List of file metadata dictionaries (empty if none), most-recent first
+        """
+        pass
+
+    @abstractmethod
     def delete(self, file_hash: str) -> Dict:
         """
         Delete file metadata.

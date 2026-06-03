@@ -59,6 +59,21 @@ export function deleteDocument(fileHash: string): Promise<{ deleted: boolean }> 
   });
 }
 
+/* ── Rename ───────────────────────────────────────────── */
+
+/** Relabel a stored document. Content (chunks/embeddings/blob) is untouched —
+ *  this is the right action when re-uploading identical bytes under a new
+ *  filename instead of paying to re-ingest. */
+export function renameDocument(
+  fileHash: string,
+  newFilename: string,
+): Promise<{ old_filename: string; new_filename: string; file_hash: string }> {
+  return apiFetch(`/documents/${fileHash}/rename`, {
+    method: "PATCH",
+    body: JSON.stringify({ new_filename: newFilename }),
+  });
+}
+
 /* ── Tags ─────────────────────────────────────────────── */
 
 export function updateTags(
@@ -149,6 +164,72 @@ export async function uploadDocumentsStream(
             error: ev.error,
             chunks: ev.chunks,
             reason: ev.reason,
+            message: ev.message,
+            existing: ev.existing,
+            candidates: ev.candidates,
+          });
+        } else if (ev.type === "summary") {
+          handlers.onSummary(ev.processed, ev.skipped, ev.failed);
+        }
+      } catch {
+        /* skip malformed SSE lines */
+      }
+    }
+  }
+}
+
+/* ── Replace Stream ──────────────────────────────────── */
+
+/** Replace an existing document with a new version. Streams progress via SSE,
+ *  reusing the same event shape as uploadDocumentsStream. The final file_done
+ *  carries status "replaced" (with new_file_hash) or "failed". */
+export async function replaceDocumentStream(
+  oldFileHash: string,
+  file: File,
+  handlers: UploadEventHandler,
+): Promise<void> {
+  const form = new FormData();
+  form.append("old_file_hash", oldFileHash);
+  form.append("file", file);
+
+  const res = await fetch("/api/documents/replace/stream", {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) throw new Error(`Replace stream failed: ${res.status}`);
+
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data: ")) continue;
+      const data = trimmed.slice(6);
+      if (data === "[DONE]") return;
+      try {
+        const ev = JSON.parse(data);
+        if (ev.type === "start") {
+          handlers.onStart(ev.total, [], ev.job_id ?? null);
+        } else if (ev.type === "file_start") {
+          handlers.onFileStart(ev.name, ev.index, ev.total);
+        } else if (ev.type === "step_start") {
+          handlers.onStepStart(ev.name, ev.step, ev.label);
+        } else if (ev.type === "step_done") {
+          handlers.onStepDone(ev.name, ev.step, ev.output);
+        } else if (ev.type === "file_done") {
+          handlers.onFileDone(ev.name, ev.status, {
+            error: ev.error,
+            chunks: ev.chunks,
+            reason: ev.reason,
+            message: ev.message,
           });
         } else if (ev.type === "summary") {
           handlers.onSummary(ev.processed, ev.skipped, ev.failed);

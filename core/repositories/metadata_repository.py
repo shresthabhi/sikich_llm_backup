@@ -63,6 +63,18 @@ class AzureTableMetadataRepository(MetadataRepository):
         """
         return self.manager.list_all_files(tags=tags)
 
+    def find_by_filename(self, filename: str) -> List[Dict]:
+        """
+        Find all files whose original_filename matches exactly.
+
+        Args:
+            filename: Original filename to match
+
+        Returns:
+            List of file metadata dictionaries (most-recent first)
+        """
+        return self.manager.get_files_by_filename(filename)
+
     def delete(self, file_hash: str) -> Dict:
         """
         Delete file metadata from Azure Table Storage.

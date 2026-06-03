@@ -153,57 +153,52 @@ class MultiFormatProcessor:
 
     def _load_word(self, file_path: str) -> List[Document]:
         """
-        Load Word document with fallback handling for complex tables
-
-        Args:
-            file_path: Path to Word file
-
-        Returns:
-            List of Document objects
+        Load Word document. python-docx is the primary path (already a hard
+        dep, fast, no native binaries). UnstructuredWordDocumentLoader is
+        only tried if python-docx fails AND the `unstructured` package is
+        actually installed — it isn't a default dep and importing it raw
+        produced confusing "unstructured package not found" errors that
+        surfaced to end users.
         """
         try:
+            from docx import Document as DocxDocument
+            doc = DocxDocument(file_path)
+
+            text_content: List[str] = []
+            for para in doc.paragraphs:
+                if para.text.strip():
+                    text_content.append(para.text)
+            for table in doc.tables:
+                for row in table.rows:
+                    row_text = [c.text.strip() for c in row.cells if c.text.strip()]
+                    if row_text:
+                        text_content.append(" | ".join(row_text))
+
+            if text_content:
+                return [Document(
+                    page_content="\n\n".join(text_content),
+                    metadata={"source": file_path, "loader": "python-docx"},
+                )]
+            # python-docx returned no text — fall through to richer loader.
+        except Exception as e_docx:
+            primary_error = e_docx
+        else:
+            primary_error = None
+
+        try:
             from langchain_community.document_loaders import UnstructuredWordDocumentLoader
-            loader = UnstructuredWordDocumentLoader(file_path)
-            documents = loader.load()
-            return documents
-        except AttributeError as e:
-            # Handle table parsing errors (e.g., '_Row' object has no attribute 'grid_cols_before')
-            if "'_Row' object has no attribute" in str(e) or "grid_cols_before" in str(e):
-                print(f"Warning: UnstructuredWordDocumentLoader failed with table parsing error. Using fallback method for {file_path}")
-                try:
-                    # Fallback: Use python-docx directly for simple text extraction
-                    from docx import Document as DocxDocument
-                    doc = DocxDocument(file_path)
-
-                    # Extract all text from paragraphs
-                    text_content = []
-                    for para in doc.paragraphs:
-                        if para.text.strip():
-                            text_content.append(para.text)
-
-                    # Extract text from tables
-                    for table in doc.tables:
-                        for row in table.rows:
-                            row_text = []
-                            for cell in row.cells:
-                                if cell.text.strip():
-                                    row_text.append(cell.text.strip())
-                            if row_text:
-                                text_content.append(" | ".join(row_text))
-
-                    full_text = "\n\n".join(text_content)
-
-                    return [Document(
-                        page_content=full_text,
-                        metadata={"source": file_path, "loader": "python-docx-fallback"}
-                    )]
-                except Exception as e2:
-                    raise Exception(f"Failed to load Word document with both loaders. UnstructuredLoader: {e}, python-docx: {e2}")
-            else:
-                # Re-raise if it's a different AttributeError
-                raise Exception(f"Failed to load Word document: {e}")
-        except Exception as e:
-            raise Exception(f"Failed to load Word document: {e}")
+            return UnstructuredWordDocumentLoader(file_path).load()
+        except ImportError:
+            # `unstructured` not installed — that's fine, but only useful as
+            # a fallback. If primary already succeeded with empty text, raise
+            # a clear message instead of leaking the install hint.
+            if primary_error is None:
+                raise Exception("Word document contains no readable text.")
+            raise Exception(f"Couldn't read this Word document: {primary_error}")
+        except Exception as e_unstr:
+            if primary_error is None:
+                raise Exception("Word document contains no readable text.")
+            raise Exception(f"Couldn't read this Word document: {primary_error}")
 
     def _load_powerpoint(self, file_path: str) -> List[Document]:
         """

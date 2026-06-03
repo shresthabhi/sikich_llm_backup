@@ -4,6 +4,8 @@ import {
   searchDocuments,
   uploadDocuments,
   uploadDocumentsStream,
+  replaceDocumentStream,
+  renameDocument,
   deleteDocument,
   updateTags,
   bulkDelete,
@@ -155,6 +157,9 @@ export function useUploadStream() {
           ...(extra?.chunks !== undefined ? { chunks: extra.chunks } : {}),
           ...(extra?.error ? { error: extra.error } : {}),
           ...(extra?.reason ? { reason: extra.reason } : {}),
+          ...(extra?.message ? { reasonMessage: extra.message } : {}),
+          ...(extra?.existing ? { existing: extra.existing } : {}),
+          ...(extra?.candidates ? { candidates: extra.candidates } : {}),
         }));
       },
 
@@ -179,7 +184,93 @@ export function useUploadStream() {
     }
   };
 
-  return { start, isStreaming };
+  // Replace an existing document in-place. Operates on the existing upload
+  // session row (keyed by filename), re-activating it and threading the same
+  // step events. On success the row settles to "done"; on failure it returns
+  // to "name_conflict" so the user can retry or pick a different target.
+  const replace = async (oldFileHash: string, file: File) => {
+    const name = file.name;
+    updateUploadFile(name, (f) => ({
+      ...f,
+      stage: "active" as UploadFileStage,
+      steps: [],
+      error: undefined,
+      reason: undefined,
+      reasonMessage: undefined,
+      candidates: undefined,
+    }));
+
+    const handlers: UploadEventHandler = {
+      onStart: () => {},
+      onFileStart: () => {},
+      onStepStart: (n, step, label) => {
+        updateUploadFile(n, (f) => ({
+          ...f,
+          steps: [
+            ...f.steps,
+            { id: step as UploadStepId, label, state: "active" as const },
+          ],
+        }));
+      },
+      onStepDone: (n, step, output) => {
+        updateUploadFile(n, (f) => ({
+          ...f,
+          steps: f.steps.map((s) =>
+            s.id === step ? { ...s, state: "done" as const, output } : s,
+          ),
+        }));
+      },
+      onFileDone: (n, status, extra) => {
+        const settled = status === "replaced" ? "done" : "failed";
+        updateUploadFile(n, (f) => ({
+          ...f,
+          stage: settled as UploadFileStage,
+          ...(extra?.chunks !== undefined ? { chunks: extra.chunks } : {}),
+          ...(extra?.error ? { error: extra.error } : {}),
+          ...(extra?.reason ? { reason: extra.reason } : {}),
+          ...(extra?.message ? { reasonMessage: extra.message } : {}),
+        }));
+      },
+      onSummary: () => {},
+    };
+
+    try {
+      await replaceDocumentStream(oldFileHash, file, handlers);
+      qc.invalidateQueries({ queryKey: [DOCS_KEY] });
+    } catch (e) {
+      updateUploadFile(name, (f) => ({
+        ...f,
+        stage: "failed" as UploadFileStage,
+        reasonMessage:
+          e instanceof Error ? e.message : "Replace failed",
+      }));
+    }
+  };
+
+  // Rename the existing stored doc so its label matches the incoming filename.
+  // No re-ingest — identical bytes → identical chunks → just a metadata flip.
+  // Updates the row that was previously marked "skipped" so the user sees
+  // the action succeeded.
+  const rename = async (fileHash: string, newFilename: string, rowName: string) => {
+    try {
+      const result = await renameDocument(fileHash, newFilename);
+      updateUploadFile(rowName, (f) => ({
+        ...f,
+        stage: "renamed" as UploadFileStage,
+        reasonMessage: `Renamed to “${result.new_filename}”.`,
+      }));
+      qc.invalidateQueries({ queryKey: [DOCS_KEY] });
+    } catch (e) {
+      updateUploadFile(rowName, (f) => ({
+        ...f,
+        stage: "failed" as UploadFileStage,
+        reasonMessage:
+          e instanceof Error ? `Rename failed: ${e.message}` : "Rename failed.",
+      }));
+    }
+  };
+
+  return { start, replace, rename, isStreaming };
 }
 
 /**

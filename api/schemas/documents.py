@@ -34,6 +34,7 @@ class UploadResult(BaseModel):
     failed: int
     details: List[str] = []
     duplicates: List[Dict[str, Any]] = []
+    name_conflicts: List[Dict[str, Any]] = []
 
 
 class BulkOperationResult(BaseModel):
@@ -73,6 +74,12 @@ class BulkTagRequest(BaseModel):
 
     file_hashes: List[str] = Field(..., min_length=1, description="List of file hashes to tag")
     tags: List[str] = Field(..., min_length=1, description="Tags to merge into each file")
+
+
+class RenameRequest(BaseModel):
+    """Body for PATCH /api/documents/{file_hash}/rename."""
+
+    new_filename: str = Field(..., min_length=1, description="New filename to display for this document")
 
 
 class CustomFieldsUpdate(BaseModel):

@@ -190,6 +190,46 @@ class FileService(BaseService):
             except Exception as e:
                 self.logger.warning(f"Could not delete chunk {chunk_id}: {e}")
 
+    def rename_file(self, file_hash: str, new_filename: str) -> Dict:
+        """
+        Rename a stored document — updates the displayed filename only.
+
+        Content (blob, chunks, embeddings, hash) is untouched. This is the
+        right primitive when a user re-uploads identical content under a
+        different name: re-ingesting would waste embedding cost and produce
+        duplicate chunks. Just relabel the existing record.
+
+        Returns:
+            {"old_filename": str, "new_filename": str, "file_hash": str}
+
+        Raises:
+            ValueError if the file does not exist or the new name is empty.
+        """
+        new_filename = (new_filename or "").strip()
+        if not new_filename:
+            raise ValueError("new_filename must not be empty")
+
+        self._log_operation_start("rename_file", file_hash=file_hash[:16], new_filename=new_filename)
+        try:
+            meta = self.metadata_repo.get_by_hash(file_hash)
+            if not meta:
+                raise ValueError(f"File with hash {file_hash} not found")
+
+            old_filename = meta.get("original_filename") or ""
+            if old_filename == new_filename:
+                # No-op — already named that.
+                self._log_operation_end("rename_file", success=True, noop=True)
+                return {"old_filename": old_filename, "new_filename": new_filename, "file_hash": file_hash}
+
+            self.metadata_repo.update_metadata(file_hash, {"original_filename": new_filename})
+            self._log_operation_end("rename_file", success=True)
+            return {"old_filename": old_filename, "new_filename": new_filename, "file_hash": file_hash}
+
+        except ValueError:
+            raise
+        except Exception as e:
+            raise self._handle_error("rename_file", e, file_hash=file_hash[:16])
+
     def update_file_tags(self, file_hash: str, tags: List[str]) -> bool:
         """
         Update tags for an existing file.

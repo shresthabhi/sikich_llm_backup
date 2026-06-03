@@ -14,6 +14,7 @@ from api.schemas.documents import (
     BulkTagRequest,
     CustomFieldsUpdate,
     GenerateDocumentRequest,
+    RenameRequest,
     TagsUpdate,
     UploadResult,
 )
@@ -26,6 +27,84 @@ _SSE_HEADERS = {
     "X-Accel-Buffering": "no",
     "Connection": "keep-alive",
 }
+
+# Human-readable fallback messages keyed by machine reason code. The frontend
+# may override these, but every skip/fail carries a clear default reason.
+_FAIL_MESSAGES = {
+    "empty_file": "File is empty.",
+    "dedup_lookup_failed": "Couldn't check if this was already uploaded. Try again.",
+    "name_lookup_failed": "Couldn't check for existing versions. Try again.",
+    "unsupported_format": "File type not supported.",
+    "extraction_failed": "Couldn't read this file — it may be corrupt or password-protected.",
+}
+
+
+def _build_skip_payload(name: str, existing: dict, in_batch: bool) -> dict:
+    """Build a 'skipped duplicate' SSE event with a friendly reason + context."""
+    original = (existing or {}).get("original_filename")
+    uploaded_at = (existing or {}).get("upload_timestamp")
+
+    if in_batch:
+        reason = "duplicate_in_batch"
+        message = "Same file selected twice in this batch."
+    elif original and original != name:
+        reason = "duplicate"
+        message = f"Already uploaded as “{original}” — identical content."
+    else:
+        reason = "duplicate"
+        message = "Already uploaded — identical content."
+
+    return {
+        "type": "file_done",
+        "name": name,
+        "status": "skipped",
+        "reason": reason,
+        "message": message,
+        "existing": {
+            "file_hash": (existing or {}).get("file_hash"),
+            "original_filename": original,
+            "upload_timestamp": uploaded_at,
+            "file_size": (existing or {}).get("file_size"),
+        },
+    }
+
+
+def _build_conflict_payload(name: str, candidates: list) -> dict:
+    """Build a 'name_conflict' SSE event — same filename, different content.
+
+    Offers the user a Replace choice. ``candidates`` lists the existing
+    stored version(s) sharing this filename (1 = direct replace, 2+ = picker).
+    """
+    n = len(candidates or [])
+    if n > 1:
+        message = f"{n} documents named “{name}” already exist — choose which to replace."
+    else:
+        message = "A different version of this document already exists."
+    return {
+        "type": "file_done",
+        "name": name,
+        "status": "name_conflict",
+        "reason": "name_conflict",
+        "message": message,
+        "candidates": candidates or [],
+    }
+
+
+def _build_fail_payload(name: str, reason: Optional[str], message: Optional[str]) -> dict:
+    """Build a 'failed' SSE event, preferring the real error over a generic one."""
+    reason = reason or "unknown"
+    # Prefer the concrete message from the pipeline; fall back to the
+    # reason-keyed default; only then to a last-resort generic line.
+    human = (message or "").strip() or _FAIL_MESSAGES.get(reason) or "Upload failed — please retry."
+    return {
+        "type": "file_done",
+        "name": name,
+        "status": "failed",
+        "reason": reason,
+        "message": human,
+        # Keep legacy 'error' field for any existing consumers.
+        "error": human,
+    }
 
 
 # ---- POST /api/documents/upload ----------------------------------------
@@ -100,6 +179,9 @@ async def upload_documents_stream(
         def processing_thread() -> None:
             total = len(file_adapters)
             counts = {"processed": 0, "skipped": 0, "failed": 0}
+            # Hashes seen earlier in THIS batch — lets us tell "already in the
+            # library" apart from "you dragged two copies into one upload".
+            seen_hashes: set = set()
 
             # Create persistent job record
             job_id = None
@@ -134,18 +216,33 @@ async def upload_documents_stream(
                     result = {"status": "failed", "message": str(exc)}
 
                 status = result.get("status", "failed")
+                file_hash = result.get("file_hash")
                 if status == "processed":
                     counts["processed"] += 1
+                    if file_hash:
+                        seen_hashes.add(file_hash)
                     q.put({"type": "file_done", "name": adapter.name,
                            "status": "processed", "chunks": result.get("chunks", 0)})
                 elif status == "duplicate":
                     counts["skipped"] += 1
-                    q.put({"type": "file_done", "name": adapter.name,
-                           "status": "skipped", "reason": "Duplicate"})
+                    existing = (result.get("data") or {}).get("existing_metadata") or {}
+                    in_batch = bool(file_hash and file_hash in seen_hashes)
+                    if file_hash:
+                        seen_hashes.add(file_hash)
+                    payload = _build_skip_payload(adapter.name, existing, in_batch)
+                    q.put(payload)
+                elif status == "name_conflict":
+                    counts["skipped"] += 1
+                    candidates = (result.get("data") or {}).get("candidates") or []
+                    q.put(_build_conflict_payload(adapter.name, candidates))
                 else:
                     counts["failed"] += 1
-                    q.put({"type": "file_done", "name": adapter.name,
-                           "status": "failed", "error": result.get("message", "Unknown error")})
+                    payload = _build_fail_payload(
+                        adapter.name,
+                        result.get("reason"),
+                        result.get("message"),
+                    )
+                    q.put(payload)
 
                 if job_svc and job_id:
                     try:
@@ -169,6 +266,81 @@ async def upload_documents_stream(
             q.put(SENTINEL)
 
         thread = threading.Thread(target=processing_thread, daemon=True)
+        thread.start()
+
+        while True:
+            try:
+                item = q.get(timeout=120)
+                if item is SENTINEL:
+                    break
+                yield f"data: {json.dumps(item)}\n\n"
+            except Empty:
+                yield 'data: {"type":"heartbeat"}\n\n'
+
+        thread.join(timeout=5)
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+# ---- POST /api/documents/replace ---------------------------------------
+
+@router.post("/replace/stream")
+async def replace_document_stream(
+    old_file_hash: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """Replace an existing document with a new version (SSE progress).
+
+    Ingests the new file first, then deletes the old document (chunks, blob,
+    graph, metadata). Tags carry over. If the new ingest fails, the old
+    document is left intact. Emits the same per-step events as the upload
+    stream, terminating with a ``file_done`` of status ``replaced`` (or
+    ``failed``) and ``data: [DONE]``.
+    """
+    orch = get_orchestrator()
+    content = await file.read()
+    adapter = UploadFileAdapter(file.filename or "unnamed", content)
+
+    def event_generator():
+        q: Queue = Queue()
+        SENTINEL = object()
+
+        def step_callback(name: str, step: str, state: str, message: str) -> None:
+            event_type = "step_start" if state == "start" else "step_done"
+            q.put({"type": event_type, "name": name, "step": step,
+                   "label": message, "output": message})
+
+        def worker() -> None:
+            q.put({"type": "start", "total": 1})
+            q.put({"type": "file_start", "index": 1, "total": 1, "name": adapter.name})
+            try:
+                result = orch.replace_file(old_file_hash, adapter, step_callback=step_callback)
+            except ValueError as exc:
+                q.put(_build_fail_payload(adapter.name, "old_not_found", str(exc)))
+                q.put({"type": "summary", "processed": 0, "skipped": 0, "failed": 1})
+                q.put(SENTINEL)
+                return
+            except Exception as exc:
+                q.put(_build_fail_payload(adapter.name, "replace_failed", str(exc)))
+                q.put({"type": "summary", "processed": 0, "skipped": 0, "failed": 1})
+                q.put(SENTINEL)
+                return
+
+            if result.get("replaced"):
+                q.put({"type": "file_done", "name": adapter.name, "status": "replaced",
+                       "chunks": result.get("chunks", 0),
+                       "new_file_hash": result.get("new_file_hash"),
+                       "old_file_hash": result.get("old_file_hash"),
+                       "message": "Replaced successfully."})
+                q.put({"type": "summary", "processed": 1, "skipped": 0, "failed": 0})
+            else:
+                q.put(_build_fail_payload(
+                    adapter.name, result.get("reason"), result.get("message")))
+                q.put({"type": "summary", "processed": 0, "skipped": 0, "failed": 1})
+            q.put(SENTINEL)
+
+        thread = threading.Thread(target=worker, daemon=True)
         thread.start()
 
         while True:
@@ -363,6 +535,24 @@ def update_tags(file_hash: str, body: TagsUpdate):
     orch.update_file_tags(file_hash, body.tags)
     updated = orch.metadata_repo.get_by_hash(file_hash)
     return APIResponse.ok(updated)
+
+
+# ---- PATCH /api/documents/{file_hash}/rename ---------------------------
+
+@router.patch("/{file_hash}/rename", response_model=APIResponse)
+def rename_document(file_hash: str, body: RenameRequest):
+    """Relabel a stored document. Updates ``original_filename`` only —
+    chunks, embeddings, and blob storage are untouched. This is the right
+    primitive when a user re-uploads identical content under a new name."""
+    orch = get_orchestrator()
+    try:
+        result = orch.rename_file(file_hash, body.new_filename)
+    except ValueError as e:
+        # Either the doc doesn't exist or the new name is empty — both 4xx.
+        msg = str(e)
+        status = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=status, detail=msg)
+    return APIResponse.ok(result)
 
 
 # ---- PATCH /api/documents/{file_hash}/custom-fields --------------------

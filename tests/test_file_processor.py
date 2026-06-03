@@ -147,7 +147,7 @@ def test_load_document_pdf_success():
         Document(page_content="Page 2 content", metadata={"page": 2})
     ]
 
-    with patch('core.processing.file_processor.UnstructuredFileLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredFileLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/file.pdf", "pdf")
@@ -164,10 +164,10 @@ def test_load_document_pdf_fallback():
 
     mock_docs = [Document(page_content="Fallback content", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredFileLoader') as mock_unstructured:
+    with patch('langchain_community.document_loaders.UnstructuredFileLoader') as mock_unstructured:
         mock_unstructured.return_value.load.side_effect = Exception("Unstructured failed")
 
-        with patch('core.processing.file_processor.PyPDFLoader') as mock_pypdf:
+        with patch('langchain_community.document_loaders.PyPDFLoader') as mock_pypdf:
             mock_pypdf.return_value.load.return_value = mock_docs
 
             docs = processor.load_document("/path/to/file.pdf", "pdf")
@@ -177,46 +177,46 @@ def test_load_document_pdf_fallback():
 
 
 def test_load_document_word_success():
-    """Test loading Word document"""
+    """Word docs load via python-docx (primary path — no `unstructured` needed)."""
     from core.processing.file_processor import MultiFormatProcessor
 
     processor = MultiFormatProcessor()
 
-    mock_docs = [Document(page_content="Word content", metadata={})]
-
-    with patch('core.processing.file_processor.UnstructuredWordDocumentLoader') as mock_loader:
-        mock_loader.return_value.load.return_value = mock_docs
+    with patch('docx.Document') as mock_docx:
+        mock_doc = MagicMock()
+        mock_para = MagicMock()
+        mock_para.text = "Word content"
+        mock_doc.paragraphs = [mock_para]
+        mock_doc.tables = []
+        mock_docx.return_value = mock_doc
 
         docs = processor.load_document("/path/to/file.docx", "word")
 
         assert len(docs) == 1
-        assert docs[0].page_content == "Word content"
+        assert "Word content" in docs[0].page_content
+        assert docs[0].metadata["loader"] == "python-docx"
 
 
-def test_load_document_word_fallback_table_error():
-    """Test Word loading fallback when table parsing fails"""
+def test_load_document_word_falls_back_when_python_docx_empty():
+    """If python-docx returns no text, try UnstructuredWordDocumentLoader."""
     from core.processing.file_processor import MultiFormatProcessor
 
     processor = MultiFormatProcessor()
 
-    with patch('core.processing.file_processor.UnstructuredWordDocumentLoader') as mock_loader:
-        # Simulate table parsing error
-        mock_loader.return_value.load.side_effect = AttributeError("'_Row' object has no attribute 'grid_cols_before'")
+    with patch('docx.Document') as mock_docx:
+        mock_doc = MagicMock()
+        mock_doc.paragraphs = []  # no paragraphs → empty text → fall through
+        mock_doc.tables = []
+        mock_docx.return_value = mock_doc
 
-        with patch('core.processing.file_processor.DocxDocument') as mock_docx:
-            # Mock document with paragraphs and tables
-            mock_doc = MagicMock()
-            mock_para = MagicMock()
-            mock_para.text = "Test paragraph"
-            mock_doc.paragraphs = [mock_para]
-            mock_doc.tables = []
-            mock_docx.return_value = mock_doc
-
+        with patch('langchain_community.document_loaders.UnstructuredWordDocumentLoader') as mock_loader:
+            mock_loader.return_value.load.return_value = [
+                Document(page_content="Fallback content", metadata={})
+            ]
             docs = processor.load_document("/path/to/file.docx", "word")
 
             assert len(docs) == 1
-            assert "Test paragraph" in docs[0].page_content
-            assert docs[0].metadata["loader"] == "python-docx-fallback"
+            assert docs[0].page_content == "Fallback content"
 
 
 def test_load_document_text_success():
@@ -227,7 +227,7 @@ def test_load_document_text_success():
 
     mock_docs = [Document(page_content="Text file content", metadata={})]
 
-    with patch('core.processing.file_processor.TextLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.TextLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/file.txt", "text")
@@ -256,7 +256,7 @@ def test_load_document_image_success():
 
     mock_docs = [Document(page_content="OCR extracted text", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredImageLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredImageLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/image.png", "image")
@@ -273,7 +273,7 @@ def test_load_document_powerpoint_success():
 
     mock_docs = [Document(page_content="Slide content", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredPowerPointLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredPowerPointLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/presentation.pptx", "powerpoint")
@@ -289,7 +289,7 @@ def test_load_document_excel_success():
 
     mock_docs = [Document(page_content="Spreadsheet data", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredExcelLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredExcelLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/spreadsheet.xlsx", "excel")

@@ -113,7 +113,8 @@ class IngestService(BaseService):
             'skipped': 0,
             'failed': 0,
             'details': [],
-            'duplicates': []
+            'duplicates': [],
+            'name_conflicts': []
         }
 
         # Handle single file or list of files
@@ -147,6 +148,9 @@ class IngestService(BaseService):
                 elif file_result['status'] == 'duplicate':
                     results['duplicates'].append(file_result['data'])
                     results['skipped'] += 1
+                elif file_result['status'] == 'name_conflict':
+                    results['name_conflicts'].append(file_result['data'])
+                    results['skipped'] += 1
                 elif file_result['status'] == 'cancelled':
                     results['details'].append(file_result['message'])
                     break
@@ -177,6 +181,7 @@ class IngestService(BaseService):
         total_files: int,
         progress_callback: Optional[Callable],
         step_callback: Optional[Callable] = None,
+        skip_conflict_check: bool = False,
     ) -> Dict:
         """
         Process a single file through the ingestion pipeline.
@@ -184,6 +189,9 @@ class IngestService(BaseService):
         Args:
             step_callback: Optional callable(filename, step_id, state, message)
                            state is "start" or "done". Called around each major step.
+            skip_conflict_check: When True, bypass the same-filename conflict
+                           detection (used by the Replace flow, which already
+                           knows it is overwriting an existing document).
         """
         tmp_path = None
         blob_name = None
@@ -196,15 +204,77 @@ class IngestService(BaseService):
                     pass
 
         try:
+            # 0. Reject empty files up front — every 0-byte file shares one hash,
+            #    so without this guard the second empty upload is falsely "duplicate".
+            file_bytes = file.getvalue()
+            if not file_bytes:
+                self.logger.warning(f"Empty file rejected: {file.name}")
+                return {
+                    'status': 'failed',
+                    'reason': 'empty_file',
+                    'message': f"{file.name}: File is empty (0 bytes)",
+                }
+
             # 1. Calculate hash & check for duplicates
             _cb("hash", "start", "Computing file hash")
-            file_hash = self.dedup_service.calculate_hash(file.getvalue())
+            file_hash = self.dedup_service.calculate_hash(file_bytes)
             _cb("hash", "done", f"{file_hash[:12]}...")
 
-            is_dup, existing = self.dedup_service.check_duplicate(file_hash)
+            try:
+                is_dup, existing = self.dedup_service.check_duplicate(file_hash)
+            except Exception as e:
+                # Don't silently treat a Table Storage outage as "new file" —
+                # that would re-index a document that already exists.
+                self.logger.error(f"Duplicate check failed for {file.name}: {e}", exc_info=True)
+                return {
+                    'status': 'failed',
+                    'reason': 'dedup_lookup_failed',
+                    'message': f"{file.name}: Could not verify duplicate status ({str(e)})",
+                }
+
             if is_dup:
                 self.logger.warning(f"Duplicate detected: {file.name} (hash: {file_hash[:16]}...)")
-                return {'status': 'duplicate', 'data': {'file': file, 'filename': file.name, 'existing_metadata': existing}}
+                return {
+                    'status': 'duplicate',
+                    'reason': 'duplicate',
+                    'file_hash': file_hash,
+                    'data': {'file': file, 'filename': file.name, 'existing_metadata': existing},
+                }
+
+            # 1b. Same-name, different-content check → offer Replace.
+            #     Hash already differs here (not a duplicate). If a stored doc
+            #     shares this filename, surface it so the user can choose to
+            #     replace rather than silently creating a second version.
+            if not skip_conflict_check:
+                try:
+                    name_matches = self.metadata_repo.find_by_filename(file.name)
+                except Exception as e:
+                    self.logger.error(f"Filename lookup failed for {file.name}: {e}", exc_info=True)
+                    return {
+                        'status': 'failed',
+                        'reason': 'name_lookup_failed',
+                        'message': f"{file.name}: Could not check for existing versions ({str(e)})",
+                    }
+
+                if name_matches:
+                    candidates = [
+                        {
+                            'file_hash': m.get('file_hash'),
+                            'original_filename': m.get('original_filename'),
+                            'upload_timestamp': m.get('upload_timestamp'),
+                            'file_size': m.get('file_size'),
+                        }
+                        for m in name_matches
+                    ]
+                    self.logger.info(
+                        f"Name conflict for {file.name}: {len(candidates)} existing version(s)"
+                    )
+                    return {
+                        'status': 'name_conflict',
+                        'reason': 'name_conflict',
+                        'file_hash': file_hash,
+                        'data': {'filename': file.name, 'candidates': candidates},
+                    }
 
             with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{file.name}") as tmp:
                 tmp.write(file.getvalue())
@@ -309,6 +379,7 @@ class IngestService(BaseService):
             self.logger.info(f"[{idx}/{total_files}] Successfully processed and enriched {file.name}")
             return {
                 'status': 'processed',
+                'file_hash': file_hash,
                 'message': f" {file.name}: Successfully indexed ({len(chunks)} chunks)",
                 'chunks': len(chunks),
             }

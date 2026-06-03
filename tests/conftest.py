@@ -81,6 +81,7 @@ def sample_file_metadata():
 def mock_orchestrator():
     """Create a mock orchestrator for agent tool testing"""
     mock = MagicMock()
+    del mock.advanced_retriever
     mock.vector_store = MagicMock()
     mock.llm = MagicMock()
     mock.list_files = MagicMock(return_value=[])

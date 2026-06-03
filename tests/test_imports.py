@@ -116,15 +116,14 @@ def test_import_api_main():
 def test_import_api_schemas():
     """Test API schema imports"""
     from api.schemas.query import QueryRequest, QueryResult, SourceItem
-    from api.schemas.documents import DocumentUploadResponse
-    from api.schemas.responses import ErrorResponse, SuccessResponse
+    from api.schemas.documents import UploadResult
+    from api.schemas.responses import APIResponse
 
     assert QueryRequest is not None
     assert QueryResult is not None
     assert SourceItem is not None
-    assert DocumentUploadResponse is not None
-    assert ErrorResponse is not None
-    assert SuccessResponse is not None
+    assert UploadResult is not None
+    assert APIResponse is not None
 
 
 def test_import_api_routers():
@@ -213,6 +212,6 @@ def test_document_processing_dependencies():
 
 
 def test_python_version():
-    """Test Python version is 3.12.x"""
+    """Test Python version is 3.12.x or newer"""
     assert sys.version_info.major == 3
-    assert sys.version_info.minor == 12
+    assert sys.version_info.minor >= 12

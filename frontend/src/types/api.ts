@@ -34,6 +34,15 @@ export interface UploadResult {
   failed: number;
   details: string[];
   duplicates: Array<Record<string, unknown>>;
+  name_conflicts: Array<Record<string, unknown>>;
+}
+
+/** An existing stored document that shares an incoming file's name. */
+export interface NameConflictCandidate {
+  file_hash: string;
+  original_filename: string;
+  upload_timestamp: string | null;
+  file_size: number | null;
 }
 
 export interface PaginatedDocuments {
@@ -259,7 +268,21 @@ export interface UploadStep {
   output?: string;
 }
 
-export type UploadFileStage = "queued" | "active" | "done" | "skipped" | "failed";
+export type UploadFileStage =
+  | "queued"
+  | "active"
+  | "done"
+  | "skipped"
+  | "failed"
+  | "name_conflict"
+  | "renamed";
+
+export interface UploadExistingInfo {
+  file_hash?: string | null;
+  original_filename?: string | null;
+  upload_timestamp?: string | null;
+  file_size?: number | null;
+}
 
 export interface UploadFileState {
   name: string;
@@ -268,6 +291,9 @@ export interface UploadFileState {
   chunks?: number;
   error?: string;
   reason?: string;
+  reasonMessage?: string;
+  existing?: UploadExistingInfo;
+  candidates?: NameConflictCandidate[];
 }
 
 export interface UploadSessionState {
@@ -287,7 +313,14 @@ export interface UploadEventHandler {
   onFileDone: (
     name: string,
     status: string,
-    extra?: { error?: string; chunks?: number; reason?: string },
+    extra?: {
+      error?: string;
+      chunks?: number;
+      reason?: string;
+      message?: string;
+      existing?: UploadExistingInfo;
+      candidates?: NameConflictCandidate[];
+    },
   ) => void;
   onSummary: (processed: number, skipped: number, failed: number) => void;
 }
