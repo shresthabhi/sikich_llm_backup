@@ -553,6 +553,11 @@ class EnhancedAzureRAGOrchestrator:
         """
         return self.document_service.store_generated_document_metadata(generation_result)
 
+    @property
+    def llm(self):
+        """Convenience accessor used by agent tools that call orchestrator.llm.invoke(...)."""
+        return self.llm_provider.get_llm("smart")
+
     # =========================================================================
     # Legacy compatibility methods (to be removed after full migration)
     # =========================================================================
