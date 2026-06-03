@@ -48,7 +48,7 @@ _PATTERNS: List[tuple[str, re.Pattern]] = [
     (
         "graph",
         re.compile(
-            r"\b(clients?|projects?|technology|technologies|relationship"
+            r"\b(clients|projects|technology|technologies|relationship"
             r"|gremlin|knowledge\s+graph|who\s+are\s+our\s+clients"
             r"|what\s+clients)\b",
             re.IGNORECASE,
