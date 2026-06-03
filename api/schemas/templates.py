@@ -70,6 +70,12 @@ class InterpretResponse(BaseModel):
     response: str
     updated_variables: Dict[str, Any] = {}
     newly_filled: List[str] = []
+    conflicts: List[Dict[str, Any]] = []
+
+
+class PreviewRequest(BaseModel):
+    """Render a WYSIWYG preview with the current variable values filled in."""
+    variables: Dict[str, Any] = {}
 
 
 class GenerateFromTemplateRequest(BaseModel):

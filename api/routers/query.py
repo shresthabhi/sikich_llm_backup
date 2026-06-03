@@ -69,7 +69,7 @@ def query_agent_stream(body: QueryRequest):
 
     def event_generator():
         try:
-            for token, sources, step in orch.query_service.ask_agent_stream(
+            for token, sources, step, answer_patch in orch.query_service.ask_agent_stream(
                 body.question, chat_history=body.chat_history, trace_level=trace_level,
                 anonymized_only=body.anonymized,
             ):
@@ -79,6 +79,9 @@ def query_agent_stream(body: QueryRequest):
                     yield f"data: {json.dumps({'token': token})}\n\n"
                 if sources is not None:
                     yield f"data: {json.dumps({'sources': sources})}\n\n"
+                if answer_patch is not None:
+                    # Final redacted answer — UI replaces streamed text with this
+                    yield f"data: {json.dumps({'answer_patch': answer_patch})}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
         yield "data: [DONE]\n\n"
