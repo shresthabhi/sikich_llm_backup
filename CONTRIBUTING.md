@@ -11,10 +11,12 @@
 
 | Type | Pattern | Example |
 |------|---------|---------|
-| Feature | `feature/issue-XX-short-desc` | `feature/issue-7-template-from-doc` |
-| Bug fix | `fix/issue-XX-short-desc` | `fix/issue-17-agent-compare-crash` |
+| Feature | `feature/issue-XX-short-desc` | `feat/issue-7-template-from-doc` |
+| Bug fix | `bug/issue-XX-short-desc` | `bug/issue-17-agent-compare-crash` |
 | Release | `release/YYYY-MM-DD` | `release/2026-06-03` |
 | Hotfix | `hotfix/short-desc` | `hotfix/broken-upload-endpoint` |
+
+> If we are writing a ticket against a client-facing test sheet, you can include the row in the title, but be warned this isn't perfect.  If the sheet is edited, the row number changes.  
 
 ## Opening a PR
 
