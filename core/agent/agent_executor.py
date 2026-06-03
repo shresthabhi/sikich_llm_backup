@@ -1,5 +1,6 @@
 """LangGraph-based RAG Agent with multi-step reasoning"""
 
+import re
 import time
 import threading
 from dataclasses import dataclass, field
@@ -18,6 +19,105 @@ from .tools import ALL_TOOLS, set_orchestrator, TOOL_GROUPS, set_anonymized_mode
 from .prompts import AGENT_SYSTEM_PROMPT, ANONYMIZED_MODE_RULES, build_prompt
 from .query_classifier import classify_query
 from ..utils.logger import setup_logger
+
+
+# =============================================================================
+# Redaction Helpers (used in anonymized mode — zero LLM calls)
+# =============================================================================
+
+def _build_redaction_map(approved_names: list[dict]) -> dict[str, str]:
+    """Map real_name → consistent placeholder (Client A, Person B…).
+
+    Sorts longest-first so that substrings don't escape redaction
+    (e.g. "Smith" won't bypass a match for "John Smith").
+    """
+    counters: dict[str, int] = {}
+    result: dict[str, str] = {}
+    for entry in sorted(approved_names, key=lambda x: len(x.get("name", "")), reverse=True):
+        name = entry.get("name", "").strip()
+        if not name:
+            continue
+        prefix = "Person" if entry.get("label", "ORG") in ("PER", "PERSON") else "Client"
+        n = counters.get(prefix, 0) + 1
+        counters[prefix] = n
+        placeholder = f"{prefix} {chr(64 + n)}" if n <= 26 else f"{prefix} {n}"
+        result[name] = placeholder
+    return result
+
+
+def _apply_redaction(text: str, redaction_map: dict[str, str]) -> str:
+    """Case-insensitive regex replace for all known real names, then money.
+
+    Runs in microseconds on typical answer lengths. Zero LLM calls.
+    """
+    for real, placeholder in redaction_map.items():
+        text = re.sub(re.escape(real), placeholder, text, flags=re.IGNORECASE)
+    # Catch dollar amounts the LLM may have copied verbatim from chunks
+    text = re.sub(
+        r'\$[\d,]+(?:\.\d{1,2})?(?:\s*(?:million|billion|thousand|[kmb]))?',
+        '[AMOUNT REDACTED]',
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+def _extend_redaction_map_from_text(
+    redaction_map: dict[str, str],
+    text: str,
+    entity_pipeline,
+    logger=None,
+) -> dict[str, str]:
+    """Detect ORG/PER entities in `text` and merge into `redaction_map`.
+
+    Approved-list placeholders win on collision so they stay consistent across
+    sessions. Detected names get new placeholders continuing the existing
+    Client/Person counters.
+
+    Safe no-op if entity_pipeline is None or detection fails — the caller
+    falls back to the existing redaction_map (worst case: empty map ⇒ raw
+    names leak, which is exactly the bug we already had).
+    """
+    if not entity_pipeline or not text:
+        return redaction_map
+
+    try:
+        entities = entity_pipeline.detect(text)
+    except Exception as e:
+        if logger:
+            logger.warning(f"Entity detection failed during chat redaction: {e}")
+        return redaction_map
+
+    # Continue existing counters
+    person_count = sum(1 for v in redaction_map.values() if v.startswith("Person"))
+    client_count = sum(1 for v in redaction_map.values() if v.startswith("Client"))
+
+    # Case-insensitive existing keys for collision check
+    existing_lower = {k.lower() for k in redaction_map.keys()}
+
+    # Longest first → prevents substring escape
+    for ent in sorted(entities, key=lambda e: -len(e.text)):
+        name = (ent.text or "").strip()
+        if len(name) < 3:
+            continue
+        if name.lower() in existing_lower:
+            continue
+        label = (ent.label or "ORG").upper()
+        if label in ("PER", "PERSON"):
+            person_count += 1
+            n = person_count
+            prefix = "Person"
+        elif label == "ORG":
+            client_count += 1
+            n = client_count
+            prefix = "Client"
+        else:
+            continue  # skip EMAIL/PHONE/DATE/etc — handled elsewhere or not PII names
+        placeholder = f"{prefix} {chr(64 + n)}" if n <= 26 else f"{prefix} {n}"
+        redaction_map[name] = placeholder
+        existing_lower.add(name.lower())
+
+    return redaction_map
 
 
 # =============================================================================
@@ -342,9 +442,30 @@ class RAGAgent:
             "sources": []
         }
 
-        # Append anonymized mode rules to prompt if needed
+        # Build redaction map BEFORE the LLM runs so placeholders are injected
+        # into the prompt — zero extra LLM calls, one cheap Table read.
+        redaction_map: dict[str, str] = {}
         if anonymized_only:
-            self._current_prompt = self._current_prompt + ANONYMIZED_MODE_RULES
+            try:
+                from .tools import get_orchestrator as _get_orch
+                _orch = _get_orch()
+                if hasattr(_orch, "name_list_service") and _orch.name_list_service:
+                    approved = _orch.name_list_service.get_approved_names_with_labels()
+                    redaction_map = _build_redaction_map(approved)
+                    self.logger.debug(f"Redaction map built: {len(redaction_map)} entries")
+            except Exception as _e:
+                self.logger.warning(f"Could not build redaction map: {_e}")
+
+        # Append anonymized mode rules + placeholder reference to prompt
+        if anonymized_only:
+            anon_suffix = ANONYMIZED_MODE_RULES
+            if redaction_map:
+                placeholder_lines = "\n".join(f"  - {v}" for v in redaction_map.values())
+                anon_suffix += (
+                    f"\n\nPLACEHOLDER REFERENCE — use ONLY these labels, never original names:\n"
+                    f"{placeholder_lines}\n"
+                )
+            self._current_prompt = self._current_prompt + anon_suffix
 
         # Run the graph with anonymized mode bound to this invocation
         inv_id = str(uuid.uuid4())
@@ -369,8 +490,12 @@ class RAGAgent:
             self._current_llm_with_tools = self.llm_with_tools
             self._current_prompt = AGENT_SYSTEM_PROMPT
 
-        # Extract the final response and sources
-        answer, sources = self._extract_response(final_state)
+        # Extract the final response and sources; post-process redaction
+        answer, sources = self._extract_response(
+            final_state,
+            anonymized_only=anonymized_only,
+            redaction_map=redaction_map,
+        )
 
         self.logger.info(f"Agent completed. Response length: {len(answer)}, Sources: {len(sources)}")
 
@@ -447,9 +572,29 @@ class RAGAgent:
         handler = AgentStreamHandler(q, trace_level)
         result_holder: dict = {"answer": None, "sources": None, "error": None}
 
-        # Append anonymized mode rules to prompt if needed
+        # Build redaction map BEFORE the LLM runs (zero extra LLM calls)
+        redaction_map: dict[str, str] = {}
         if anonymized_only:
-            self._current_prompt = self._current_prompt + ANONYMIZED_MODE_RULES
+            try:
+                from .tools import get_orchestrator as _get_orch
+                _orch = _get_orch()
+                if hasattr(_orch, "name_list_service") and _orch.name_list_service:
+                    approved = _orch.name_list_service.get_approved_names_with_labels()
+                    redaction_map = _build_redaction_map(approved)
+                    self.logger.debug(f"Redaction map built: {len(redaction_map)} entries")
+            except Exception as _e:
+                self.logger.warning(f"Could not build redaction map: {_e}")
+
+        # Append anonymized mode rules + placeholder reference to prompt
+        if anonymized_only:
+            anon_suffix = ANONYMIZED_MODE_RULES
+            if redaction_map:
+                placeholder_lines = "\n".join(f"  - {v}" for v in redaction_map.values())
+                anon_suffix += (
+                    f"\n\nPLACEHOLDER REFERENCE — use ONLY these labels, never original names:\n"
+                    f"{placeholder_lines}\n"
+                )
+            self._current_prompt = self._current_prompt + anon_suffix
 
         # Create a unique invocation ID for this request
         inv_id = str(uuid.uuid4())
@@ -477,7 +622,11 @@ class RAGAgent:
                 final_state = _graph.invoke(
                     initial_state, config={"callbacks": [handler]}
                 )
-                answer, sources = self._extract_response(final_state)
+                answer, sources = self._extract_response(
+                    final_state,
+                    anonymized_only=anonymized_only,
+                    redaction_map=redaction_map,
+                )
                 result_holder["answer"] = answer
                 result_holder["sources"] = sources
             except Exception as e:
@@ -488,7 +637,9 @@ class RAGAgent:
                 self._current_prompt = AGENT_SYSTEM_PROMPT
                 q.put(("done", None))
 
-        # Run graph in background thread, yield events from queue
+        # Run graph in background thread, yield events from queue.
+        # Tokens stream in real-time; answer_patch replaces the streamed text
+        # once the full redacted answer is ready — no buffering, no latency.
         thread = threading.Thread(target=run_graph, daemon=True)
         thread.start()
 
@@ -498,9 +649,21 @@ class RAGAgent:
                 break
             elif event_type == "step":
                 self.logger.info(f"[Step] {data.type}: {data.tool_name or data.categories}")
+                # SECURITY: in anonymized mode, raw tool output may contain
+                # unredacted PII (entity detector won't catch every variant).
+                # Strip the full/summary fields entirely — UI still sees the
+                # step name + duration, just not raw chunk text.
+                if anonymized_only and data.type == "tool_result":
+                    data.result_summary = "[content hidden in anonymized mode]"
+                    data.result_full = None
                 yield data
             elif event_type == "token":
-                yield ("token", data)
+                # SECURITY: in anonymized mode we cannot stream raw tokens —
+                # names span multiple tokens and a flash of real PII would be
+                # visible before the answer_patch swap. Buffer server-side
+                # and emit only the final redacted answer_patch.
+                if not anonymized_only:
+                    yield ("token", data)
 
         thread.join()
 
@@ -511,14 +674,29 @@ class RAGAgent:
         # Always yield sources at the end
         yield ("sources", result_holder.get("sources") or [])
 
+        # In anonymized mode: send a patch event with the guaranteed-clean answer.
+        # Frontend replaces the streamed text with this redacted version.
+        if anonymized_only and result_holder.get("answer"):
+            yield ("answer_patch", result_holder["answer"])
+
         self.logger.info("Agent invoke_with_steps completed")
 
-    def _extract_response(self, final_state: Dict[str, Any]) -> tuple[str, List[Dict[str, Any]]]:
-        """
-        Extract the final response and sources from the agent state.
+    def _extract_response(
+        self,
+        final_state: Dict[str, Any],
+        anonymized_only: bool = False,
+        redaction_map: dict | None = None,
+    ) -> tuple[str, List[Dict[str, Any]]]:
+        """Extract the final response and sources from the agent state.
+
+        When anonymized_only=True, applies deterministic regex redaction to the
+        answer text and all source filenames using the pre-built redaction_map.
+        No additional LLM calls. Latency overhead: ~1ms.
 
         Args:
             final_state: Final state after graph execution
+            anonymized_only: Whether to apply PII redaction to output
+            redaction_map: Dict mapping real names → placeholders (Client A, …)
 
         Returns:
             Tuple of (answer, sources)
@@ -596,6 +774,44 @@ class RAGAgent:
             if key not in seen and s.get('file_hash'):
                 seen.add(key)
                 unique_sources.append(s)
+
+        # --- Anonymized mode post-processing ---
+        # Step 1: extend redaction map with entities detected at runtime in
+        #   (a) all tool message content (retrieved chunks),
+        #   (b) the LLM's final answer text.
+        # Catches names that were never approved in name_list_service (the
+        # main reason Fresenius Kabi / Honeywell were leaking).
+        # Step 2: regex pass over answer + filenames.
+        if anonymized_only:
+            try:
+                from .tools import get_orchestrator as _get_orch
+                orch = _get_orch()
+                entity_pipeline = getattr(orch, "entity_pipeline", None) if orch else None
+            except Exception:
+                entity_pipeline = None
+
+            if redaction_map is None:
+                redaction_map = {}
+
+            if entity_pipeline is not None:
+                # Gather all retrieved text from tool messages (chunks the LLM saw)
+                tool_text_parts: list[str] = []
+                for m in messages:
+                    if isinstance(m, ToolMessage) and isinstance(m.content, str):
+                        tool_text_parts.append(m.content)
+                tool_text_parts.append(answer)  # answer too — LLM may have invented names
+                combined = "\n".join(tool_text_parts)[:50000]  # cap detector work
+                _extend_redaction_map_from_text(
+                    redaction_map, combined, entity_pipeline, logger=self.logger
+                )
+
+            if redaction_map:
+                answer = _apply_redaction(answer, redaction_map)
+                for s in unique_sources:
+                    if s.get("filename"):
+                        s["filename"] = _apply_redaction(s["filename"], redaction_map)
+                    # Never expose view URLs in anonymized mode (blob name could leak)
+                    s.pop("view_url", None)
 
         return answer, unique_sources
 

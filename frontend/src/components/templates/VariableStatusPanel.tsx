@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef } from "react";
 import Button from "@/components/ui/Button";
-import type { TemplateVariable } from "@/types/api";
+import type { TemplateVariable, TableValue, VariableValue } from "@/types/api";
 
 interface Props {
   variables: TemplateVariable[];
   currentValues: Record<string, unknown>;
-  onValueChange: (variableId: string, value: string) => void;
+  onValueChange: (variableId: string, value: VariableValue) => void;
   onGenerate: () => void;
   onGeneratePartial: () => void;
   generating: boolean;
@@ -38,10 +38,20 @@ export default function VariableStatusPanel({
     }
   }, [activeVariableId]);
 
-  const filled = variables.filter((v) => currentValues[v.variable_id]);
-  const requiredEmpty = variables.filter(
-    (v) => v.required && !currentValues[v.variable_id],
-  );
+  // A variable counts as "filled" when it has a non-empty scalar OR a table
+  // with at least one non-blank cell.
+  const hasValue = (v: TemplateVariable): boolean => {
+    const raw = currentValues[v.variable_id];
+    if (raw == null || raw === "") return false;
+    if (typeof raw === "object" && "rows" in (raw as Record<string, unknown>)) {
+      const rows = (raw as TableValue).rows ?? [];
+      return rows.some((row) => row.some((c) => String(c).trim() !== ""));
+    }
+    return true;
+  };
+
+  const filled = variables.filter(hasValue);
+  const requiredEmpty = variables.filter((v) => v.required && !hasValue(v));
   const allRequiredFilled = requiredEmpty.length === 0;
   const progress =
     variables.length > 0 ? (filled.length / variables.length) * 100 : 0;
@@ -185,6 +195,136 @@ export default function VariableStatusPanel({
     }
   };
 
+  // ---- Table variable card (per-cell editable grid, dynamic rows) ----
+  // Columns come from the schema (table_columns); fall back to any headers
+  // already stored on the value, else a single "Value" column. Each edit
+  // emits the full {headers, rows} object so chat / sidebar / preview stay in
+  // sync through the single source of truth.
+  const getTableValue = (v: TemplateVariable): TableValue => {
+    const raw = currentValues[v.variable_id];
+    const stored =
+      raw && typeof raw === "object" && "rows" in (raw as Record<string, unknown>)
+        ? (raw as TableValue)
+        : null;
+    const headers =
+      v.table_columns && v.table_columns.length > 0
+        ? v.table_columns
+        : stored?.headers && stored.headers.length > 0
+          ? stored.headers
+          : ["Value"];
+    const rawRows = stored?.rows ?? [];
+    // Normalize every row to the header width.
+    const rows = rawRows.map((row) => headers.map((_, ci) => row[ci] ?? ""));
+    return { headers, rows };
+  };
+
+  const renderTable = (v: TemplateVariable) => {
+    const { headers, rows } = getTableValue(v);
+    const isActive = activeVariableId === v.variable_id;
+
+    const emit = (nextRows: string[][]) =>
+      onValueChange(v.variable_id, { headers, rows: nextRows });
+
+    const updateCell = (r: number, c: number, val: string) =>
+      emit(
+        rows.map((row, ri) =>
+          ri === r ? row.map((cell, ci) => (ci === c ? val : cell)) : row,
+        ),
+      );
+
+    const addRow = () => emit([...rows, headers.map(() => "")]);
+    const removeRow = (r: number) => emit(rows.filter((_, ri) => ri !== r));
+
+    return (
+      <div
+        key={v.variable_id}
+        data-variable-id={v.variable_id}
+        className={`mb-1.5 rounded-lg border px-3 py-2 text-xs transition-colors ${
+          isActive ? "ring-2 ring-blue-400 " : ""
+        }${rows.length > 0 ? "border-green-200 bg-green-50" : v.required ? "border-red-200 bg-red-50" : "border-gray-200 bg-white"}`}
+        onClick={() => onVariableClick?.(v.variable_id)}
+      >
+        <div className="flex items-baseline justify-between gap-1">
+          <span className="font-medium text-gray-800 truncate">
+            {v.display_name}
+          </span>
+          <span className="shrink-0 text-[10px] text-gray-400">table</span>
+        </div>
+        {v.description && (
+          <p className="mt-0.5 text-[10px] text-gray-500 italic">
+            {v.description}
+          </p>
+        )}
+
+        <div className="mt-1.5 overflow-x-auto" onClick={(e) => e.stopPropagation()}>
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                {headers.map((h) => (
+                  <th
+                    key={h}
+                    className="border border-gray-300 bg-gray-100 px-1 py-0.5 text-left text-[10px] font-semibold text-gray-600"
+                  >
+                    {h}
+                  </th>
+                ))}
+                <th className="w-6 border border-gray-300 bg-gray-100" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={headers.length + 1}
+                    className="border border-gray-200 px-1 py-1 text-center text-[10px] text-gray-400 italic"
+                  >
+                    No rows yet
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row, ri) => (
+                  <tr key={ri}>
+                    {row.map((cell, ci) => (
+                      <td key={ci} className="border border-gray-200 p-0">
+                        <input
+                          type="text"
+                          className="w-full bg-transparent px-1 py-0.5 text-[11px] focus:bg-white focus:outline-none"
+                          value={cell}
+                          onChange={(e) => updateCell(ri, ci, e.target.value)}
+                        />
+                      </td>
+                    ))}
+                    <td className="border border-gray-200 p-0 text-center">
+                      <button
+                        type="button"
+                        className="px-1 text-[11px] text-red-500 hover:text-red-700"
+                        title="Remove row"
+                        onClick={() => removeRow(ri)}
+                      >
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <button
+          type="button"
+          className="mt-1.5 rounded bg-blue-500 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-blue-600"
+          onClick={(e) => {
+            e.stopPropagation();
+            addRow();
+          }}
+        >
+          + Add row
+        </button>
+      </div>
+    );
+  };
+
   // ---- Conditional variable card ----
   const renderConditional = (v: TemplateVariable) => {
     const included = String(currentValues[v.variable_id] ?? "").toLowerCase();
@@ -287,11 +427,12 @@ export default function VariableStatusPanel({
       {/* Variable list */}
       <div ref={listRef} className="flex-1 overflow-y-auto px-3 py-2">
         {variables.map((v) => {
-          // Conditional gets its own card
+          // Conditional and table get their own cards
           if (v.type === "conditional") return renderConditional(v);
+          if (v.type === "table") return renderTable(v);
 
           const val = currentValues[v.variable_id];
-          const isFilled = !!val;
+          const isFilled = hasValue(v);
           const isEditing = editingId === v.variable_id;
           const isActive = activeVariableId === v.variable_id;
 

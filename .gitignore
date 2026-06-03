@@ -25,3 +25,10 @@ GEMINI.md
 /Files/
 
 .obsidian/
+*.sw?
+
+# Graphify output
+graphify-out/
+
+# My notes
+my_notes.md

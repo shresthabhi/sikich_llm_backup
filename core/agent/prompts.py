@@ -253,14 +253,22 @@ PROMPT_GENERATE = """
 
 When a user asks to create a new document (SOW, proposal, etc.):
 
-1. **search_documents** (k=10) to find similar past documents for reference
-2. **extract_document_structure** on the best match — get the section outline/TOC
-3. **Present the outline** to the user as a checklist: "Found these sections in [reference doc]: [outline]. Which sections apply to your new document?"
-4. **extract_sow_variables** on the reference doc — get default values (client, services, rates, scope)
-5. Ask ONLY for: new client name, new contact info, and any specific changes they want
-6. **list_templates** — select the appropriate template
-7. **generate_document** with merged variables (reference defaults + user overrides)
-8. Provide download URL and reference to the original document
+1. **list_templates** FIRST — pick the target template_id BEFORE any extraction.
+   This is mandatory: extract_sow_variables and parse_template_variables both
+   need template_id to align keys to the template schema.
+2. **search_documents** (k=10) to find similar past documents for reference (optional)
+3. **extract_document_structure** on the best match — get the section outline/TOC (optional)
+4. **Present the outline** to the user as a checklist (only if step 3 ran)
+5. **extract_sow_variables(filename=..., template_id=<chosen_id>)** — extract values
+   using template-schema-aligned keys (NEVER omit template_id when goal is generation)
+6. If user is providing variable values in chat free-text, call
+   **parse_template_variables(template_id=<chosen_id>, user_text=<their message>)**
+   to convert it into a typed dict aligned to the template schema.
+7. Ask ONLY for the `missing_required` fields returned by the parser/extractor
+8. **generate_document(template_id=..., variables=<merged_dict>)** — call once
+   `missing_required` is empty. Check the returned `warnings` array for unknown
+   keys or duplicate values and surface them to the user.
+9. Provide download URL and reference to the original document
 
 **CRITICAL**: ALWAYS call `extract_document_structure` before `extract_sow_variables` when the user says "like X", "similar to X", "use X as reference", or "based on X". This gives the user visibility into the document structure before committing to generation.
 
@@ -421,6 +429,7 @@ _ALL_TOOL_NAMES = [
     "list_templates",
     "generate_document",
     "extract_sow_variables",
+    "parse_template_variables",
     "extract_document_structure",
     "get_precomputed_summary",
     "run_graph_query",
@@ -482,6 +491,21 @@ experience and knowledge from past projects WITHOUT revealing any client identit
 8. **When no relevant data found.**
    Say: "I don't have relevant project experience to share on this topic."
    Do NOT fall back to general knowledge or training data.
+
+9. **Use ONLY the placeholder labels from the PLACEHOLDER REFERENCE block.**
+   Do not invent your own labels. If the reference block lists "Client A" and
+   "Client B", use exactly those strings — no other client identifiers.
+
+10. **Never write dollar amounts, billing rates, or contract values.**
+    Replace with "the agreed fee", "the project budget", or omit entirely.
+
+11. **Never use original file names.**
+    Refer to documents by type: "a Statement of Work", "our engagement records",
+    "Document 1". Never repeat a filename that contains a client name.
+
+12. **When in doubt, omit.**
+    If you are unsure whether something is PII, leave it out. Accuracy of
+    anonymization takes priority over completeness of the answer.
 """
 
 
@@ -504,7 +528,8 @@ Tools available:
 - summarize_document: Generate fresh summaries (LLM-powered, slower)
 - list_templates: View available document templates
 - generate_document: Create new documents from templates
-- extract_sow_variables: Extract variables from existing documents. Supports focus_area: 'billing and scope' (default), 'project summary', 'financial terms', or custom area.
+- extract_sow_variables: Extract variables from existing documents. Pass template_id when goal is generation — returns dict aligned to that template's exact schema. focus_area: 'billing and scope' (default), 'project summary', 'financial terms', or custom area (used only when template_id is None).
+- parse_template_variables: Parse free-form chat text into typed dict aligned to a template's schema. Use BEFORE generate_document when the user gave variable values in plain English. Returns parsed_variables + missing_required so you know what to ask for next.
 - extract_document_structure: Extract section outline (TOC) from any document — reads SmartChunker header metadata, no LLM call. Use before generating a similar document.
 - get_precomputed_summary: Retrieve cached summary and entities (fast, no LLM call)
 - run_graph_query: Execute Gremlin queries against the knowledge graph for relationship-based questions
@@ -518,7 +543,7 @@ Guidelines:
 3. Acknowledge when information isn't found
 4. Maximum 5 tool calls per query; when reaching the limit, tell the user what was found and suggest a follow-up
 5. Verify files exist before comparing
-6. For document generation: call extract_document_structure → extract_sow_variables → gather only new info → generate_document
+6. For document generation: ALWAYS pick template_id FIRST via list_templates. Then: extract_document_structure (optional) → extract_sow_variables(template_id=X) for reference values → parse_template_variables(template_id=X, user_text=...) for chat free-text → generate_document(template_id=X, variables=merged). Never call generate_document without template_id. Never pass keys that aren't in the template schema.
 7. For "like X" / "similar to X": ALWAYS call extract_document_structure first, then extract_sow_variables; only ask for new client name and changes
 8. For quick overviews: prefer get_precomputed_summary over summarize_document
 9. For relationship/entity questions: use run_graph_query with Gremlin traversals

@@ -79,6 +79,25 @@ class ExtractSOWVariablesInput(BaseModel):
             "or any custom area description"
         )
     )
+    template_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional template ID. When provided, extraction is constrained to "
+            "the EXACT variable names + types defined in that template's schema. "
+            "Strongly recommended when the goal is to generate a new document — "
+            "ensures the returned dict drops straight into generate_document with "
+            "no key-name drift."
+        )
+    )
+
+
+class ParseTemplateVariablesInput(BaseModel):
+    """Input schema for parse_template_variables tool"""
+    template_id: str = Field(description="Target template ID. Use list_templates if unsure.")
+    user_text: str = Field(
+        description="Free-form text where the user described variable values "
+                    "(e.g. 'client is Acme, app Salesforce, 60 hours senior dev at $200/hr')."
+    )
 
 
 class ExtractDocumentStructureInput(BaseModel):
@@ -195,7 +214,8 @@ def _file_is_anonymized(f: dict) -> bool:
 def _strip_sensitive_metadata(info: dict) -> dict:
     """Remove sensitive fields from file metadata in anonymized mode."""
     safe = dict(info)
-    for key in ('client_name', 'short_summary', 'long_summary', 'extracted_entities', 'blob_name'):
+    for key in ('client_name', 'short_summary', 'long_summary',
+                'extracted_entities', 'blob_name', 'tags'):
         safe.pop(key, None)
     return safe
 
@@ -265,6 +285,30 @@ def search_documents(query: str, k: int = 10, file_filter: Optional[str] = None,
     if file_filter:
         docs = [d for d in docs if file_filter.lower() in d.metadata.get('original_filename', '').lower()]
 
+    # In anonymized mode, pre-redact chunk content + filenames BEFORE returning
+    # to the agent so the LLM never sees raw PII. Builds a per-call redaction
+    # map from approved names + runtime entity detection over the chunks.
+    chunk_redaction_map: Dict[str, str] = {}
+    if anonymized_only:
+        try:
+            from .agent_executor import _build_redaction_map, _apply_redaction, _extend_redaction_map_from_text
+            approved = []
+            if hasattr(orchestrator, "name_list_service") and orchestrator.name_list_service:
+                approved = orchestrator.name_list_service.get_approved_names_with_labels()
+            chunk_redaction_map = _build_redaction_map(approved)
+            entity_pipeline = getattr(orchestrator, "entity_pipeline", None)
+            if entity_pipeline:
+                combined = "\n".join(d.page_content for d in docs)[:50000]
+                _extend_redaction_map_from_text(chunk_redaction_map, combined, entity_pipeline)
+        except Exception:
+            chunk_redaction_map = {}
+
+    def _scrub(text: str) -> str:
+        if anonymized_only and chunk_redaction_map and text:
+            from .agent_executor import _apply_redaction
+            return _apply_redaction(text, chunk_redaction_map)
+        return text
+
     # Format results (suppress view_url in anonymized mode)
     results = []
     for doc in docs:
@@ -274,10 +318,11 @@ def search_documents(query: str, k: int = 10, file_filter: Optional[str] = None,
         if file_hash and not anonymized_only:
             view_url = orchestrator.get_document_view_url(file_hash, page=page)
 
+        raw_filename = doc.metadata.get('original_filename', 'Unknown')
         results.append({
-            'filename': doc.metadata.get('original_filename', 'Unknown'),
+            'filename': _scrub(raw_filename) if anonymized_only else raw_filename,
             'page': page if page is not None else 'N/A',
-            'content': doc.page_content,
+            'content': _scrub(doc.page_content),
             'file_hash': file_hash,
             'view_url': view_url
         })
@@ -309,14 +354,18 @@ def list_files(tags: Optional[List[str]] = None) -> Dict[str, Any]:
 
     # Format for display
     file_list = []
-    for f in files:
+    for idx, f in enumerate(files):
         display_filename = f.get('original_filename', 'Unknown')
 
-        # In anonymized mode, extract anon filename from anonymized_blob_name
+        # In anonymized mode, use anonymized blob name — never fall back to
+        # original_filename, which may contain the real client name.
         if anonymized_only:
             anon_blob = f.get('anonymized_blob_name', '')
             if anon_blob and '_anon_' in anon_blob:
                 display_filename = anon_blob.split('_anon_', 1)[1]
+            else:
+                # Safe fallback: sequential label, no real name leakage
+                display_filename = f"Document_{idx + 1:03d}"
 
         entry = {
             'filename': display_filename,
@@ -416,11 +465,12 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
     all_sources = []
 
     for filename in file_names:
-        # Search within this specific file (respects anonymized mode)
-        docs = _anon_search(query, k=3)
-
-        # Filter to only this file
-        file_docs = [d for d in docs if filename.lower() in d.metadata.get('original_filename', '').lower()]
+        # Search within this specific file using file_filter with a large candidate
+        # pool so we reliably get chunks even when many files are in the index.
+        # k=50 fetches 50 candidates globally then filters to this file; we take
+        # the top 3 most relevant chunks for the comparison context.
+        docs = _anon_search(query, k=50, file_filter=filename)
+        file_docs = docs[:3]
 
         if file_docs:
             file_hash = file_docs[0].metadata.get('file_hash', '')
@@ -680,7 +730,7 @@ def generate_document(
 
 
 @tool(args_schema=ExtractSOWVariablesInput)
-def extract_sow_variables(filename: str, focus_area: str = "billing and scope") -> Dict[str, Any]:
+def extract_sow_variables(filename: str, focus_area: str = "billing and scope", template_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Extract template variables from an existing document.
 
@@ -739,8 +789,40 @@ def extract_sow_variables(filename: str, focus_area: str = "billing and scope") 
     file_docs.sort(key=lambda x: x.metadata.get('page', 0) or 0)
     combined_content = "\n\n".join([d.page_content for d in file_docs])
 
-    # Build extraction prompt dynamically based on focus_area
-    if focus_area.lower() == "billing and scope":
+    # Build extraction prompt dynamically. If template_id given, override
+    # focus-area prompt with template-schema-aligned extraction so the
+    # returned dict can be passed straight to generate_document.
+    template_schema_obj = None
+    if template_id:
+        try:
+            template_schema_obj = orchestrator.template_manager.get_template(template_id)
+        except Exception:
+            template_schema_obj = None
+
+    if template_schema_obj:
+        import json as _json
+        var_lines = []
+        for v in template_schema_obj.variables:
+            req = " (REQUIRED)" if v.required else " (optional)"
+            var_lines.append(f'  "{v.name}": <{v.type}>{req} — {v.description}')
+        schema_block = "{\n" + ",\n".join(var_lines) + "\n}"
+        extraction_prompt = f"""Extract variable values from the document for the template '{template_id}'.
+
+Document Content:
+{combined_content[:6000]}
+
+Return a single JSON object using ONLY these exact keys and types:
+{schema_block}
+
+Rules:
+- Use the EXACT key names above. Do not invent new keys.
+- Use null for any field you cannot find in the document.
+- For 'number' type, return numeric values (not strings).
+- For 'array' type, return JSON arrays following the item schema.
+- For 'date' type, return YYYY-MM-DD.
+
+Return ONLY the JSON object, no explanation or markdown formatting."""
+    elif focus_area.lower() == "billing and scope":
         extraction_prompt = f"""Analyze this document and extract billing and scope variables.
 
 Document Content:
@@ -837,6 +919,97 @@ Return ONLY the JSON object, no explanation or markdown formatting."""
         'view_url': view_url,
         'chunks_analyzed': len(file_docs),
         'message': f'Variables extracted from reference document (focus: {focus_area}). Use these as defaults for the new document. Ask the user what they want to change (typically: client name, contact info, any specific modifications).'
+    }
+
+
+@tool(args_schema=ParseTemplateVariablesInput)
+def parse_template_variables(template_id: str, user_text: str) -> Dict[str, Any]:
+    """
+    Parse free-form user text into a typed variable dict aligned to a template's schema.
+
+    Use BEFORE generate_document when the user gave variable values in plain
+    English in chat. Returns {var_name: value} dict matching the template's
+    EXACT keys + types — drops straight into generate_document.
+
+    Catches the chat-path bug where free-text variable entry was "couldn't
+    decipher": the LLM previously invented arbitrary key names that did not
+    match the template, so generate_document silently dropped them.
+
+    Returns:
+        {
+            "template_id": str,
+            "parsed_variables": dict,   # aligned to template schema
+            "missing_required": [str],  # required fields still empty
+            "unknown_in_text": [str],   # mentions in user_text that don't map
+        }
+    """
+    import json as _json
+    orchestrator = get_orchestrator()
+
+    template = orchestrator.template_manager.get_template(template_id)
+    if not template:
+        return {'error': f'Template not found: {template_id}'}
+
+    var_lines = []
+    for v in template.variables:
+        req = " (REQUIRED)" if v.required else " (optional)"
+        var_lines.append(f'  "{v.name}": <{v.type}>{req} — {v.description}')
+    schema_block = "{\n" + ",\n".join(var_lines) + "\n}"
+
+    prompt = f"""Parse the user's text into typed template variables.
+
+Template: {template.name} ({template_id})
+User text:
+\"\"\"
+{user_text}
+\"\"\"
+
+Return a single JSON object using ONLY these EXACT keys and types:
+{schema_block}
+
+Rules:
+- Use the EXACT key names above. Do NOT invent new keys. Do NOT rename.
+- Omit keys the user didn't mention (leave them out entirely; do not use null).
+- For 'number' type, return numeric values, not strings.
+- For 'array' type, return JSON arrays matching the item schema.
+- For 'date' type, return YYYY-MM-DD format.
+- If the user mentioned something that doesn't map to any field, ignore it.
+
+Return ONLY the JSON object, no explanation or markdown formatting."""
+
+    response = orchestrator.llm.invoke(prompt)
+    content = response.content.strip()
+    if content.startswith('```'):
+        content = content.split('```')[1]
+        if content.startswith('json'):
+            content = content[4:]
+
+    try:
+        parsed = _json.loads(content)
+        if not isinstance(parsed, dict):
+            parsed = {}
+    except _json.JSONDecodeError:
+        parsed = {}
+
+    # Drop any keys the LLM hallucinated outside the schema
+    known = {v.name for v in template.variables}
+    cleaned = {k: v for k, v in parsed.items() if k in known}
+
+    # Identify missing required + unknown
+    is_valid, missing = orchestrator.template_manager.validate_variables(template_id, cleaned)
+    unknown = sorted(set(parsed.keys()) - known)
+
+    return {
+        'template_id': template_id,
+        'parsed_variables': cleaned,
+        'missing_required': missing if not is_valid else [],
+        'unknown_in_text': unknown,
+        'ready_to_generate': is_valid,
+        'message': (
+            f'Parsed {len(cleaned)} variable(s) for template {template_id}. '
+            + (f'Ready to call generate_document.' if is_valid
+               else f'Still missing: {missing}. Ask the user for these before generating.')
+        ),
     }
 
 
@@ -1250,6 +1423,7 @@ ALL_TOOLS = [
     list_templates,
     generate_document,
     extract_sow_variables,
+    parse_template_variables,    # parse free-text chat input into typed dict
     extract_document_structure,  # tool #9 — section outline from SmartChunker metadata
     get_precomputed_summary,
     run_graph_query,
@@ -1269,7 +1443,8 @@ TOOL_GROUPS = {
     "compare":    BASE_TOOLS + [compare_documents, summarize_document],
     "summary":    BASE_TOOLS + [summarize_document],
     "generate":   BASE_TOOLS + [list_templates, generate_document,
-                                extract_sow_variables, extract_document_structure],
+                                extract_sow_variables, parse_template_variables,
+                                extract_document_structure],
     "graph":      BASE_TOOLS + [run_graph_query, get_client_overview,
                                 find_similar_projects],
     "collection": BASE_TOOLS + [get_collection_insights],

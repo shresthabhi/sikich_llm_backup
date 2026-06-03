@@ -24,6 +24,8 @@ export async function streamQuery(
   onError: (err: string) => void,
   signal?: AbortSignal,
   onStep?: (step: AgentStep) => void,
+  /** Called once at the end of an anonymized stream with the fully-redacted answer. */
+  onAnswerPatch?: (redactedAnswer: string) => void,
 ): Promise<void> {
   const endpoint = agentMode ? "/api/query/agent/stream" : "/api/query/stream";
 
@@ -67,6 +69,8 @@ export async function streamQuery(
         if (parsed.token) onToken(parsed.token);
         if (parsed.sources) onSources(parsed.sources);
         if (parsed.error) onError(parsed.error);
+        // answer_patch: replaces streamed tokens with guaranteed-redacted answer
+        if (parsed.answer_patch && onAnswerPatch) onAnswerPatch(parsed.answer_patch);
       } catch {
         // skip malformed SSE lines
       }

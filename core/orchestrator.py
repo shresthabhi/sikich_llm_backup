@@ -112,6 +112,7 @@ class EnhancedAzureRAGOrchestrator:
         # Initialize anonymization v2 (human-in-the-loop with entity detection pipeline)
         self.anonymizer_v2 = None
         self.name_list_service = None
+        self.entity_pipeline = None
 
         # Initialize repositories
         self.metadata_repo = AzureTableMetadataRepository(
@@ -244,6 +245,7 @@ class EnhancedAzureRAGOrchestrator:
         # Initialize Anonymization V2 (human-in-the-loop entity detection + redaction)
         try:
             entity_pipeline = EntityDetectionPipeline(spacy_model=self.settings.spacy_model)
+            self.entity_pipeline = entity_pipeline  # expose for runtime chat-redaction
             anon_v2 = AnonymizationServiceV2(pipeline=entity_pipeline)
             anon_table_svc = TableServiceClient.from_connection_string(
                 self.settings.azure_storage_connection_string,
@@ -552,6 +554,11 @@ class EnhancedAzureRAGOrchestrator:
             generation_result: Result dictionary from document_generator.generate()
         """
         return self.document_service.store_generated_document_metadata(generation_result)
+
+    @property
+    def llm(self):
+        """Convenience accessor used by agent tools that call orchestrator.llm.invoke(...)."""
+        return self.llm_provider.get_llm("smart")
 
     # =========================================================================
     # Legacy compatibility methods (to be removed after full migration)

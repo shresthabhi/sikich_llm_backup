@@ -19,18 +19,42 @@ export default function TemplatePreview({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
+  const firstLoadRef = useRef(true);
 
-  // Fetch preview HTML on mount
+  // Fetch a WYSIWYG preview rendered from the SAME backend fill pipeline used
+  // for download. Re-fetch (debounced) whenever the values change so editing
+  // anywhere updates the preview live. Only the first load shows the spinner;
+  // later refetches update in place to avoid flicker.
   useEffect(() => {
-    setLoading(true);
-    setError("");
-    getTemplatePreview(templateId)
-      .then((data) => setHtml(data.html))
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Failed to load preview"),
-      )
-      .finally(() => setLoading(false));
-  }, [templateId]);
+    let cancelled = false;
+    const showSpinner = firstLoadRef.current;
+    if (showSpinner) setLoading(true);
+
+    const timer = setTimeout(() => {
+      getTemplatePreview(templateId, currentValues)
+        .then((data) => {
+          if (cancelled) return;
+          setHtml(data.html);
+          setError("");
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setError(
+            err instanceof Error ? err.message : "Failed to load preview",
+          );
+        })
+        .finally(() => {
+          if (cancelled) return;
+          firstLoadRef.current = false;
+          setLoading(false);
+        });
+    }, showSpinner ? 0 : 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [templateId, currentValues]);
 
   // Highlight active variable + scroll into view
   useEffect(() => {
@@ -72,62 +96,6 @@ export default function TemplatePreview({
     container.addEventListener("click", handler);
     return () => container.removeEventListener("click", handler);
   }, [html, onPlaceholderClick]);
-
-  // Client-side replacement: show filled values in preview
-  // Apply filled values to preview via DOM manipulation (after render)
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container || !html) return;
-
-    for (const [varId, value] of Object.entries(currentValues)) {
-      if (!value) continue;
-
-      // Table values — replace data rows in the Word table
-      if (
-        typeof value === "object" &&
-        value !== null &&
-        "headers" in (value as Record<string, unknown>) &&
-        "rows" in (value as Record<string, unknown>)
-      ) {
-        const tbl = value as { headers: string[]; rows: string[][] };
-        const wrapper = container.querySelector(
-          `.preview-table-wrapper[data-var-id="${varId}"]`,
-        );
-        if (!wrapper) continue;
-        const tableEl = wrapper.querySelector("table");
-        if (!tableEl) continue;
-
-        // Keep header row (first <tr>), remove all others
-        const allRows = tableEl.querySelectorAll("tr");
-        for (let i = 1; i < allRows.length; i++) {
-          allRows[i].remove();
-        }
-
-        // Add user data rows
-        const tbody = tableEl.querySelector("tbody") || tableEl;
-        for (const rowData of tbl.rows) {
-          const tr = document.createElement("tr");
-          for (const cellVal of rowData) {
-            const td = document.createElement("td");
-            td.className = "preview-filled-cell";
-            td.textContent = cellVal;
-            tr.appendChild(td);
-          }
-          tbody.appendChild(tr);
-        }
-        continue;
-      }
-
-      // Simple values — update placeholder span text
-      const spans = container.querySelectorAll(
-        `span.placeholder[data-var-id="${varId}"]`,
-      );
-      const displayVal = String(value);
-      spans.forEach((span) => {
-        span.innerHTML = `<span class="filled-value">${displayVal}</span>`;
-      });
-    }
-  }, [html, currentValues]);
 
   if (loading) {
     return (

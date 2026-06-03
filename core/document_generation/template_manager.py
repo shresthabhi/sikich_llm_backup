@@ -53,6 +53,21 @@ class TemplateManager:
                 with open(schema_file, 'r') as f:
                     schema_data = json.load(f)
                     template = TemplateSchema(**schema_data)
+                    # Dup-check: same var.name twice in one template causes form
+                    # overwrite + docx ambiguity. Fail fast at load time.
+                    seen: set[str] = set()
+                    dups: set[str] = set()
+                    for n in (v.name for v in template.variables):
+                        if n in seen:
+                            dups.add(n)
+                        else:
+                            seen.add(n)
+                    if dups:
+                        self.logger.error(
+                            f"Template {template.template_id} has duplicate "
+                            f"variable names: {sorted(dups)} — refusing to load."
+                        )
+                        continue
                     templates[template.template_id] = template
                     self.logger.info(f"Loaded template: {template.template_id}")
             except Exception as e:
@@ -86,7 +101,12 @@ class TemplateManager:
 
     def validate_variables(self, template_id: str, variables: Dict) -> tuple[bool, List[str]]:
         """
-        Validate provided variables against template schema
+        Validate provided variables against template schema.
+
+        Considers a required variable "present" only if its value is non-empty
+        (empty strings, None, and empty lists no longer satisfy required). This
+        catches the bug where the form submits "" for unfilled required fields
+        and template renders with blank/duplicate placeholders.
 
         Returns:
             (is_valid, missing_variables)
@@ -95,14 +115,41 @@ class TemplateManager:
         if not template:
             return False, [f"Template not found: {template_id}"]
 
-        required_vars = {v.name for v in template.variables if v.required}
-        provided_vars = set(variables.keys())
-        missing = required_vars - provided_vars
+        def _empty(v) -> bool:
+            if v is None:
+                return True
+            if isinstance(v, str) and not v.strip():
+                return True
+            if isinstance(v, (list, dict)) and len(v) == 0:
+                return True
+            return False
+
+        missing = []
+        for var in template.variables:
+            if not var.required:
+                continue
+            if var.name not in variables or _empty(variables[var.name]):
+                missing.append(var.name)
 
         if missing:
-            return False, list(missing)
+            return False, missing
 
         return True, []
+
+    def get_unknown_keys(self, template_id: str, variables: Dict) -> List[str]:
+        """Return variable keys present in input but not in template schema.
+
+        These keys would be silently dropped by docxtpl render. Surface them
+        so the caller (or agent) can correct the dict.
+        """
+        template = self.get_template(template_id)
+        if not template:
+            return list(variables.keys())
+        known = {v.name for v in template.variables}
+        # Standard auto-filled fields the generator adds (don't flag as orphans)
+        auto = {"sow_number", "effective_date", "total_hours", "total_cost",
+                "installment_amount", "installments", "generated_date"}
+        return [k for k in variables.keys() if k not in known and k not in auto]
 
     def get_template_file_path(self, template_id: str) -> Optional[Path]:
         """Get the file path for a template's DOCX file"""
