@@ -465,11 +465,12 @@ def compare_documents(query: str, file_names: List[str]) -> Dict[str, Any]:
     all_sources = []
 
     for filename in file_names:
-        # Search within this specific file (respects anonymized mode)
-        docs = _anon_search(query, k=3)
-
-        # Filter to only this file
-        file_docs = [d for d in docs if filename.lower() in d.metadata.get('original_filename', '').lower()]
+        # Search within this specific file using file_filter with a large candidate
+        # pool so we reliably get chunks even when many files are in the index.
+        # k=50 fetches 50 candidates globally then filters to this file; we take
+        # the top 3 most relevant chunks for the comparison context.
+        docs = _anon_search(query, k=50, file_filter=filename)
+        file_docs = docs[:3]
 
         if file_docs:
             file_hash = file_docs[0].metadata.get('file_hash', '')

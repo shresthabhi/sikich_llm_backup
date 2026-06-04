@@ -13,6 +13,7 @@ import {
   submitReprocess,
   fetchUploadJob,
   fetchRunningUploadJobs,
+  listAllTags,
 } from "@/api/documents";
 import type {
   SearchParams,
@@ -36,6 +37,14 @@ export function useSearchDocuments(params: SearchParams) {
     queryKey: [DOCS_KEY, "search", params],
     queryFn: () => searchDocuments(params),
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useAllTags() {
+  return useQuery<string[]>({
+    queryKey: [DOCS_KEY, "tags"],
+    queryFn: listAllTags,
+    staleTime: 30_000,
   });
 }
 
