@@ -28,24 +28,43 @@ function highlightTerms(text: string, query?: string): ReactNode {
 export default function SourceCard({
   source,
   query,
+  domId,
+  badge,
+  variant = "default",
 }: {
   source: SourceItem;
   query?: string;
+  /** DOM id used as the scroll-into-view target for inline citation chips. */
+  domId?: string;
+  /** Optional badge prefix (e.g. "1" or "Cited") rendered before the filename. */
+  badge?: string;
+  /** "default" = standard card; "muted" = de-emphasized for uncited sources. */
+  variant?: "default" | "muted";
 }) {
   const [expanded, setExpanded] = useState(false);
   const { anonymizedMode } = useChatStore();
 
+  const containerCls =
+    variant === "muted"
+      ? "rounded-lg border bg-gray-50/60 text-sm opacity-90"
+      : "rounded-lg border bg-gray-50 text-sm";
+  const badgeCls =
+    variant === "muted"
+      ? "inline-flex items-center justify-center min-w-[1.5rem] h-5 px-1.5 mr-2 rounded-full bg-gray-200 text-gray-600 text-[0.7rem] font-semibold"
+      : "inline-flex items-center justify-center min-w-[1.5rem] h-5 px-1.5 mr-2 rounded-full bg-blue-100 text-blue-700 text-[0.7rem] font-semibold";
+
   return (
-    <div className="rounded-lg border bg-gray-50 text-sm">
+    <div id={domId} className={`${containerCls} scroll-mt-24`}>
       <button
         onClick={() => setExpanded((v) => !v)}
         className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-100 rounded-t-lg transition-colors"
         title="Click to expand source details"
       >
-        <span className="font-medium text-gray-800 truncate">
-          {source.filename}
+        <span className="font-medium text-gray-800 truncate flex items-center min-w-0">
+          {badge && <span className={badgeCls}>{badge}</span>}
+          <span className="truncate">{source.filename}</span>
           {source.page != null && (
-            <span className="ml-2 text-gray-500">p. {source.page}</span>
+            <span className="ml-2 text-gray-500 shrink-0">p. {source.page}</span>
           )}
         </span>
         <svg

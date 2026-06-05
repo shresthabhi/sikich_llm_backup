@@ -412,7 +412,46 @@ def build_prompt(categories: List[str], tool_names: List[str]) -> str:
                 seen.add(cat)
                 prompt += "\n" + _CATEGORY_SECTIONS[cat]
 
+    # Append citation rules so every answer ties claims back to specific tool-derived sources.
+    # The frontend converts the [filename.pdf] markers (and any explicit [N]) into clickable
+    # citation chips after server-side post-processing.
+    prompt += "\n" + CITATION_RULES
+
     return prompt
+
+
+# =============================================================================
+# Citation Rules — appended to every assembled agent prompt
+# =============================================================================
+
+CITATION_RULES = """
+## CITATION RULES (MANDATORY — non-negotiable)
+
+Every factual sentence in your final answer MUST end with at least one citation.
+A citation is a square-bracketed reference to the EXACT filename shown by the tool.
+
+REQUIREMENTS:
+1. EVERY factual sentence ends with [filename]. No exceptions.
+2. Multiple supporting files for one claim: comma-separated inside one bracket
+   ("Revenue was $5M [acme.pdf, finance.pdf]") OR repeated brackets
+   ("[acme.pdf][finance.pdf]"). Both are accepted.
+3. Use ONLY filenames that appeared in tool results during this turn. NEVER invent a name.
+4. If you cannot ground a claim in a tool result, OMIT the claim entirely. Do not
+   write uncited factual statements.
+5. Citations go immediately after the claim, before sentence-ending punctuation:
+   "The contract expires in March [acme.pdf]." not "The contract expires in March. [acme.pdf]"
+6. Do not bundle all citations at the end of the paragraph or document — they must be
+   inline next to the specific claim they support.
+7. Conversational scaffolding ("Here is what I found", "Let me know if you need more")
+   does not need a citation. Factual claims about retrieved content always do.
+
+If your answer contains no factual claims (e.g., a clarifying question to the user),
+no citations are needed. Otherwise, an uncited factual claim is a defect.
+
+The server replaces each [filename] marker with a numbered marker like [1] before it
+reaches the user, so the frontend can render clickable source chips. Your job is to
+keep the filename references accurate and exhaustive.
+"""
 
 
 # =============================================================================

@@ -26,6 +26,8 @@ export async function streamQuery(
   onStep?: (step: AgentStep) => void,
   /** Called once at the end of an anonymized stream with the fully-redacted answer. */
   onAnswerPatch?: (redactedAnswer: string) => void,
+  /** Called once at the end with the indices of sources the LLM cited inline ([N]). */
+  onCitedIndices?: (citedIndices: number[]) => void,
 ): Promise<void> {
   const endpoint = agentMode ? "/api/query/agent/stream" : "/api/query/stream";
 
@@ -69,8 +71,10 @@ export async function streamQuery(
         if (parsed.token) onToken(parsed.token);
         if (parsed.sources) onSources(parsed.sources);
         if (parsed.error) onError(parsed.error);
-        // answer_patch: replaces streamed tokens with guaranteed-redacted answer
+        // answer_patch: replaces streamed tokens with normalized/redacted answer
         if (parsed.answer_patch && onAnswerPatch) onAnswerPatch(parsed.answer_patch);
+        // cited_indices: subset of sources the LLM referenced via inline [N] markers
+        if (parsed.cited_indices && onCitedIndices) onCitedIndices(parsed.cited_indices);
       } catch {
         // skip malformed SSE lines
       }
