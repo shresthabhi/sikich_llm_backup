@@ -263,13 +263,48 @@ export interface UploadStep {
 
 export type UploadFileStage = "queued" | "active" | "done" | "skipped" | "failed";
 
+// Mirrors core/models/upload_result.py ReasonCode. Keep in sync.
+export type UploadReasonCode =
+  | "indexed"
+  | "duplicate_existing"
+  | "duplicate_in_batch"
+  | "unsupported_type"
+  | "empty_file"
+  | "blob_upload_failed"
+  | "chunking_failed"
+  | "indexing_failed"
+  | "metadata_save_failed"
+  | "ingest_failed_unknown";
+
+// Mirrors core/models/upload_result.py Severity.
+export type UploadSeverity = "success" | "info" | "warn" | "error";
+
+export interface UploadDuplicateRef {
+  fileHash: string;
+  filename: string;
+}
+
 export interface UploadFileState {
+  /** Client-generated stable id for keying. Distinct even when two files share `name`. */
+  id: string;
+  /** Optional server-confirmed file id (matches backend file_id). */
+  fileId?: string;
   name: string;
   stage: UploadFileStage;
   steps: UploadStep[];
   chunks?: number;
+  /** Legacy free-text error (kept for back-compat). Prefer reasonDetail. */
   error?: string;
+  /** Legacy free-text skip reason. Prefer reasonLabel. */
   reason?: string;
+  reasonCode?: UploadReasonCode;
+  reasonLabel?: string;
+  reasonDetail?: string;
+  severity?: UploadSeverity;
+  hint?: string;
+  fileHash?: string;
+  duplicateOf?: UploadDuplicateRef;
+  errorClass?: string;
 }
 
 export interface UploadSessionState {
@@ -279,17 +314,37 @@ export interface UploadSessionState {
   failed: number;
   files: UploadFileState[];
   done: boolean;
+  /** Server-issued id for the persistent ingest-history row. */
+  ingestJobId?: string | null;
 }
 
 export interface UploadEventHandler {
-  onStart: (total: number, fileNames: string[], jobId?: string | null) => void;
-  onFileStart: (name: string, index: number, total: number) => void;
-  onStepStart: (name: string, step: string, label: string) => void;
-  onStepDone: (name: string, step: string, output: string) => void;
+  onStart: (
+    total: number,
+    fileNames: string[],
+    jobId?: string | null,
+    ingestJobId?: string | null,
+  ) => void;
+  onFileStart: (id: string, name: string, index: number, total: number) => void;
+  onStepStart: (id: string, name: string, step: string, label: string) => void;
+  onStepDone: (id: string, name: string, step: string, output: string) => void;
   onFileDone: (
+    id: string,
     name: string,
     status: string,
-    extra?: { error?: string; chunks?: number; reason?: string },
+    extra?: {
+      error?: string;
+      chunks?: number;
+      reason?: string;
+      reasonCode?: UploadReasonCode;
+      reasonLabel?: string;
+      reasonDetail?: string;
+      severity?: UploadSeverity;
+      hint?: string;
+      fileHash?: string;
+      duplicateOf?: UploadDuplicateRef;
+      errorClass?: string;
+    },
   ) => void;
   onSummary: (processed: number, skipped: number, failed: number) => void;
 }
@@ -350,4 +405,52 @@ export interface ChatMessage {
    *  answer..." text shown until the redacted answer_patch arrives). Replaced
    *  on first appendToken or patchMessageContent. */
   isPlaceholder?: boolean;
+}
+
+// =========================================================================
+// Ingestion history (T14 backend, T18 frontend).
+// Mirrors api/routers/ingestion.py response shapes.
+// =========================================================================
+
+export interface IngestionJobFileRef {
+  file_id: string;
+  filename: string;
+  size?: number;
+}
+
+export interface IngestionJob {
+  job_id: string;
+  created_at: string;
+  completed_at: string | null;
+  status: "running" | "completed" | "cancelled";
+  total: number;
+  processed: number;
+  skipped: number;
+  failed: number;
+  tags: string[];
+  files: IngestionJobFileRef[];
+}
+
+export interface IngestionFileRecord {
+  file_id: string;
+  filename: string;
+  file_hash: string | null;
+  status: "processed" | "skipped" | "failed";
+  reason_code: UploadReasonCode | string;
+  reason_label: string;
+  reason_detail: string;
+  /** True only when a server-side retry-from-blob can succeed (downstream
+   *  failure with the original blob stored). Drives the Retry button. */
+  is_retryable: boolean;
+  chunks: number;
+  error_class: string | null;
+  duplicate_of: UploadDuplicateRef | { file_hash: string; filename: string } | null;
+  recorded_at: string;
+}
+
+export interface IngestionSummary {
+  active: number;
+  recent: number;
+  failed_files: number;
+  skipped_files: number;
 }

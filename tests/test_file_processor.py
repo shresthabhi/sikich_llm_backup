@@ -147,7 +147,7 @@ def test_load_document_pdf_success():
         Document(page_content="Page 2 content", metadata={"page": 2})
     ]
 
-    with patch('core.processing.file_processor.UnstructuredFileLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredFileLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/file.pdf", "pdf")
@@ -164,10 +164,10 @@ def test_load_document_pdf_fallback():
 
     mock_docs = [Document(page_content="Fallback content", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredFileLoader') as mock_unstructured:
+    with patch('langchain_community.document_loaders.UnstructuredFileLoader') as mock_unstructured:
         mock_unstructured.return_value.load.side_effect = Exception("Unstructured failed")
 
-        with patch('core.processing.file_processor.PyPDFLoader') as mock_pypdf:
+        with patch('langchain_community.document_loaders.PyPDFLoader') as mock_pypdf:
             mock_pypdf.return_value.load.return_value = mock_docs
 
             docs = processor.load_document("/path/to/file.pdf", "pdf")
@@ -184,7 +184,7 @@ def test_load_document_word_success():
 
     mock_docs = [Document(page_content="Word content", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredWordDocumentLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredWordDocumentLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/file.docx", "word")
@@ -199,11 +199,11 @@ def test_load_document_word_fallback_table_error():
 
     processor = MultiFormatProcessor()
 
-    with patch('core.processing.file_processor.UnstructuredWordDocumentLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredWordDocumentLoader') as mock_loader:
         # Simulate table parsing error
         mock_loader.return_value.load.side_effect = AttributeError("'_Row' object has no attribute 'grid_cols_before'")
 
-        with patch('core.processing.file_processor.DocxDocument') as mock_docx:
+        with patch('docx.Document') as mock_docx:
             # Mock document with paragraphs and tables
             mock_doc = MagicMock()
             mock_para = MagicMock()
@@ -227,7 +227,7 @@ def test_load_document_text_success():
 
     mock_docs = [Document(page_content="Text file content", metadata={})]
 
-    with patch('core.processing.file_processor.TextLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.TextLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/file.txt", "text")
@@ -256,7 +256,7 @@ def test_load_document_image_success():
 
     mock_docs = [Document(page_content="OCR extracted text", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredImageLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredImageLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/image.png", "image")
@@ -273,7 +273,7 @@ def test_load_document_powerpoint_success():
 
     mock_docs = [Document(page_content="Slide content", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredPowerPointLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredPowerPointLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/presentation.pptx", "powerpoint")
@@ -289,7 +289,7 @@ def test_load_document_excel_success():
 
     mock_docs = [Document(page_content="Spreadsheet data", metadata={})]
 
-    with patch('core.processing.file_processor.UnstructuredExcelLoader') as mock_loader:
+    with patch('langchain_community.document_loaders.UnstructuredExcelLoader') as mock_loader:
         mock_loader.return_value.load.return_value = mock_docs
 
         docs = processor.load_document("/path/to/spreadsheet.xlsx", "excel")
@@ -327,3 +327,126 @@ def test_supported_formats_structure():
     # Check formats are lists
     assert isinstance(formats['pdf'], list)
     assert '.pdf' in formats['pdf']
+
+
+# ---------------------------------------------------------------------------
+# _load_word fallback (regression: 'unstructured' unavailable on Python 3.14)
+# ---------------------------------------------------------------------------
+
+def _make_sample_docx(path):
+    """Build a small real .docx with paragraphs + a table for fallback tests."""
+    from docx import Document as DocxDocument
+    d = DocxDocument()
+    d.add_paragraph("Statement of Work for Acme Corp.")
+    d.add_paragraph("Scope: build the thing.")
+    t = d.add_table(rows=2, cols=2)
+    t.cell(0, 0).text = "Field"
+    t.cell(0, 1).text = "Value"
+    t.cell(1, 0).text = "Client"
+    t.cell(1, 1).text = "Acme"
+    d.save(path)
+    return path
+
+
+def test_load_word_falls_back_to_python_docx_when_unstructured_missing(tmp_path):
+    """RC: on Python 3.14, 'unstructured' cannot install. A missing loader
+    must fall back to python-docx, NOT hard-fail ingestion."""
+    from core.processing.file_processor import MultiFormatProcessor
+
+    docx_path = _make_sample_docx(str(tmp_path / "sow.docx"))
+    processor = MultiFormatProcessor()
+
+    # Force the primary loader import to fail exactly like a missing package.
+    with patch(
+        "langchain_community.document_loaders.UnstructuredWordDocumentLoader",
+        side_effect=ImportError("unstructured package not found"),
+    ):
+        docs = processor._load_word(docx_path)
+
+    assert len(docs) == 1
+    assert docs[0].metadata.get("loader") == "python-docx-fallback"
+    assert "Acme Corp" in docs[0].page_content
+    # Table content is flattened to "cell | cell" rows.
+    assert "Client | Acme" in docs[0].page_content
+
+
+def test_load_word_falls_back_on_table_attribute_error(tmp_path):
+    """The original narrow case ('_Row' has no attribute 'grid_cols_before')
+    must still trigger the python-docx fallback."""
+    from core.processing.file_processor import MultiFormatProcessor
+
+    docx_path = _make_sample_docx(str(tmp_path / "tables.docx"))
+    processor = MultiFormatProcessor()
+
+    boom = MagicMock()
+    boom.return_value.load.side_effect = AttributeError(
+        "'_Row' object has no attribute 'grid_cols_before'"
+    )
+    with patch(
+        "langchain_community.document_loaders.UnstructuredWordDocumentLoader",
+        boom,
+    ):
+        docs = processor._load_word(docx_path)
+
+    assert len(docs) == 1
+    assert docs[0].metadata.get("loader") == "python-docx-fallback"
+    assert "Scope: build the thing." in docs[0].page_content
+
+
+def test_load_word_uses_primary_loader_when_available(tmp_path):
+    """When UnstructuredWordDocumentLoader works, its output is returned
+    unchanged (no fallback)."""
+    from core.processing.file_processor import MultiFormatProcessor
+
+    docx_path = _make_sample_docx(str(tmp_path / "primary.docx"))
+    processor = MultiFormatProcessor()
+
+    primary_docs = [Document(page_content="rich unstructured text", metadata={"loader": "unstructured"})]
+    good = MagicMock()
+    good.return_value.load.return_value = primary_docs
+    with patch(
+        "langchain_community.document_loaders.UnstructuredWordDocumentLoader",
+        good,
+    ):
+        docs = processor._load_word(docx_path)
+
+    assert docs is primary_docs
+    assert docs[0].metadata.get("loader") == "unstructured"
+
+
+def test_load_word_empty_primary_result_falls_back(tmp_path):
+    """Some .doc files yield an empty list via Unstructured but parse fine
+    with python-docx — an empty primary result must trigger the fallback."""
+    from core.processing.file_processor import MultiFormatProcessor
+
+    docx_path = _make_sample_docx(str(tmp_path / "empty.docx"))
+    processor = MultiFormatProcessor()
+
+    empty = MagicMock()
+    empty.return_value.load.return_value = []
+    with patch(
+        "langchain_community.document_loaders.UnstructuredWordDocumentLoader",
+        empty,
+    ):
+        docs = processor._load_word(docx_path)
+
+    assert len(docs) == 1
+    assert docs[0].metadata.get("loader") == "python-docx-fallback"
+    assert "Acme" in docs[0].page_content
+
+
+def test_load_word_raises_only_when_both_loaders_fail():
+    """If the primary loader is missing AND python-docx can't open the file
+    (e.g. corrupt path), the error surfaces both failures."""
+    from core.processing.file_processor import MultiFormatProcessor
+
+    processor = MultiFormatProcessor()
+    with patch(
+        "langchain_community.document_loaders.UnstructuredWordDocumentLoader",
+        side_effect=ImportError("unstructured package not found"),
+    ):
+        with pytest.raises(Exception) as exc_info:
+            processor._load_word("/nonexistent/path/to/missing.docx")
+
+    msg = str(exc_info.value)
+    assert "both loaders" in msg.lower()

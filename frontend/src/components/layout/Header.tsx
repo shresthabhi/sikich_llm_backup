@@ -4,6 +4,7 @@ import JobsIndicator from "./JobsIndicator";
 const links = [
   { to: "/chat", label: "Chat" },
   { to: "/files", label: "Files" },
+  { to: "/ingestion", label: "Ingestion" },
   { to: "/templates", label: "Templates" },
   { to: "/anonymization", label: "Anonymization" },
   { to: "/presentations", label: "Presentations" },

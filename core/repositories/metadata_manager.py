@@ -2,11 +2,37 @@
 
 import os
 import json
+from datetime import datetime, timezone
 from typing import List, Dict, Optional, Any
 from azure.data.tables import TableServiceClient
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import ResourceNotFoundError, ResourceExistsError
 
 from ..models.metadata import FileMetadata
+
+
+def _utc_now() -> datetime:
+    """tz-aware UTC now, returned as naive datetime.
+
+    Replaces deprecated `datetime.utcnow()`. Returned naive (tzinfo
+    stripped) so `.isoformat()` and `.timestamp()` continue to produce
+    the same wire format used by existing claim rows in Azure Table.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# Deterministic RowKey for the placeholder "claim" row created at the start
+# of ingestion. Used to serialize concurrent ingest_and_index calls on the
+# same file_hash across processes (Azure Table create_entity is atomic on
+# the composite key, returning ResourceExistsError on collision).
+#
+# Reader contract: get_file_by_hash and list_all_files MUST exclude rows
+# with this RowKey from their returned set. Cleanup paths may target them
+# explicitly via delete_by_partition_and_row.
+CLAIM_ROW_KEY = "__claim__"
+
+# Claim rows older than this are considered stale (process crashed before
+# finalize). Cleanup endpoints may remove them.
+CLAIM_TTL_SECONDS = 30 * 60  # 30 minutes
 
 
 class FileMetadataManager:
@@ -102,24 +128,218 @@ class FileMetadataManager:
         """
         Retrieve file metadata by hash.
 
+        Skips placeholder claim rows (RowKey == CLAIM_ROW_KEY). When more
+        than one real row exists for the same hash (orphan from a prior
+        race), returns the OLDEST by RowKey (which is the upload_timestamp
+        ISO string) and logs a warning so ops can scrub.
+
         Returns:
             Dictionary with file metadata, or None if not found
         """
         try:
-            query_filter = f"PartitionKey eq '{file_hash}'"
+            query_filter = (
+                f"PartitionKey eq '{file_hash}' and RowKey ne '{CLAIM_ROW_KEY}'"
+            )
             entities = list(self.table_client.query_entities(query_filter))
 
             if not entities:
                 return None
 
-            entity = entities[0]
-            return FileMetadata.from_table_entity(entity).to_dict()
+            # Deterministic pick: oldest RowKey wins. ISO timestamps sort
+            # lexicographically. Belt-and-suspenders sort even though
+            # the filter already excludes the claim row.
+            entities.sort(key=lambda e: e.get("RowKey", ""))
+            if len(entities) > 1:
+                print(
+                    f"WARN: orphan rows detected for hash {file_hash[:16]}: "
+                    f"{len(entities)} rows present; returning oldest"
+                )
+
+            return FileMetadata.from_table_entity(entities[0]).to_dict()
 
         except ResourceNotFoundError:
             return None
         except Exception as e:
             print(f"Error retrieving metadata: {e}")
             return None
+
+    # ------------------------------------------------------------------
+    # Atomic claim / finalize / release lifecycle (race-free ingestion)
+    # ------------------------------------------------------------------
+
+    def claim_hash(self, file_hash: str, filename: str) -> bool:
+        """
+        Atomically claim a file_hash for ingestion.
+
+        Inserts a placeholder row with RowKey=CLAIM_ROW_KEY. Azure Table
+        create_entity is strongly consistent — only one writer wins on
+        collision; the rest get ResourceExistsError.
+
+        Returns:
+            True  if claim acquired (this caller should ingest)
+            False if hash is already claimed (caller should skip as
+                  DUPLICATE_IN_BATCH)
+
+        Raises:
+            On unexpected Azure errors (network, throttle).
+        """
+        entity = {
+            "PartitionKey": file_hash,
+            "RowKey": CLAIM_ROW_KEY,
+            "status": "indexing",
+            "original_filename": filename,
+            "claim_timestamp": _utc_now().isoformat(),
+        }
+        try:
+            self.table_client.create_entity(entity)
+            return True
+        except ResourceExistsError:
+            return False
+
+    def finalize_hash(self, file_hash: str, metadata) -> None:
+        """
+        Atomically replace the claim row with the real metadata row.
+
+        Order matters: write real row first, then delete claim. If we
+        crash between, get_file_by_hash returns the real row (claim is
+        filtered) and the orphan-scrub job removes the stale claim.
+
+        Args:
+            file_hash: SHA-256 hash.
+            metadata: FileMetadata or dict.
+        """
+        # Step 1: write the real row (upsert is safe; RowKey != claim).
+        self.save_metadata(metadata)
+
+        # Step 2: best-effort delete the claim row.
+        try:
+            self.table_client.delete_entity(
+                partition_key=file_hash, row_key=CLAIM_ROW_KEY
+            )
+        except ResourceNotFoundError:
+            # Already gone — fine.
+            pass
+        except Exception as e:
+            print(f"WARN: finalize_hash could not delete claim row for "
+                  f"{file_hash[:16]}: {e}")
+
+    def release_hash(self, file_hash: str) -> bool:
+        """
+        Release a hash claim without finalizing (failure path).
+
+        Returns:
+            True  if claim row was deleted
+            False if no claim row existed
+        """
+        try:
+            self.table_client.delete_entity(
+                partition_key=file_hash, row_key=CLAIM_ROW_KEY
+            )
+            return True
+        except ResourceNotFoundError:
+            return False
+        except Exception as e:
+            print(f"WARN: release_hash failed for {file_hash[:16]}: {e}")
+            return False
+
+    def has_claim(self, file_hash: str) -> bool:
+        """Return True if an active claim row exists for this hash."""
+        try:
+            self.table_client.get_entity(
+                partition_key=file_hash, row_key=CLAIM_ROW_KEY
+            )
+            return True
+        except ResourceNotFoundError:
+            return False
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------------
+    # Orphan inspection + scrub
+    # ------------------------------------------------------------------
+
+    def list_orphans_for_hash(self, file_hash: str) -> List[Dict[str, Any]]:
+        """
+        Return ALL rows for a hash (claim + real). Used by delete /
+        scrub paths that must clean every row.
+        """
+        try:
+            query_filter = f"PartitionKey eq '{file_hash}'"
+            return list(self.table_client.query_entities(query_filter))
+        except Exception as e:
+            print(f"Error listing orphans for {file_hash[:16]}: {e}")
+            return []
+
+    def delete_by_partition_and_row(
+        self, partition_key: str, row_key: str
+    ) -> bool:
+        """Delete a single Table row by composite key. Idempotent on 404."""
+        try:
+            self.table_client.delete_entity(
+                partition_key=partition_key, row_key=row_key
+            )
+            return True
+        except ResourceNotFoundError:
+            return False
+        except Exception as e:
+            print(f"Error deleting row ({partition_key[:16]}, {row_key}): {e}")
+            return False
+
+    def find_stale_claims(self, ttl_seconds: int = CLAIM_TTL_SECONDS) -> List[Dict[str, Any]]:
+        """
+        Return claim rows older than ttl_seconds. Used by admin scrub.
+        """
+        cutoff = _utc_now().timestamp() - ttl_seconds
+        try:
+            query_filter = f"RowKey eq '{CLAIM_ROW_KEY}'"
+            stale: List[Dict[str, Any]] = []
+            for entity in self.table_client.query_entities(query_filter):
+                ts_str = entity.get("claim_timestamp", "")
+                try:
+                    ts = datetime.fromisoformat(ts_str).timestamp()
+                except (ValueError, TypeError):
+                    # Malformed timestamp — treat as stale to recover.
+                    stale.append(dict(entity))
+                    continue
+                if ts < cutoff:
+                    stale.append(dict(entity))
+            return stale
+        except Exception as e:
+            print(f"Error finding stale claims: {e}")
+            return []
+
+    def find_duplicate_hash_rows(self) -> List[Dict[str, Any]]:
+        """
+        Return real rows (RowKey != CLAIM_ROW_KEY) that share a PartitionKey
+        with at least one other real row — i.e. orphans from a past race.
+
+        Returned dicts include PartitionKey, RowKey, original_filename.
+        Admin tooling decides which to keep (typically the oldest).
+        """
+        try:
+            by_hash: Dict[str, List[Dict[str, Any]]] = {}
+            for entity in self.table_client.list_entities():
+                row_key = entity.get("RowKey", "")
+                if row_key == CLAIM_ROW_KEY:
+                    continue
+                pk = entity.get("PartitionKey", "")
+                by_hash.setdefault(pk, []).append(dict(entity))
+            duplicates: List[Dict[str, Any]] = []
+            for pk, rows in by_hash.items():
+                if len(rows) > 1:
+                    rows.sort(key=lambda r: r.get("RowKey", ""))
+                    # All rows after the first are orphans.
+                    for r in rows[1:]:
+                        duplicates.append({
+                            "PartitionKey": pk,
+                            "RowKey": r.get("RowKey", ""),
+                            "original_filename": r.get("original_filename", ""),
+                            "keeper_row_key": rows[0].get("RowKey", ""),
+                        })
+            return duplicates
+        except Exception as e:
+            print(f"Error scanning for duplicate hash rows: {e}")
+            return []
 
     def list_all_files(self, tags: Optional[List[str]] = None) -> List[Dict]:
         """
@@ -134,8 +354,20 @@ class FileMetadataManager:
         try:
             entities = list(self.table_client.list_entities())
 
-            files = []
+            # Group by PartitionKey (file_hash) to de-orphan; keep oldest
+            # RowKey per hash (matches get_file_by_hash semantics so the
+            # UI never disagrees with the delete target).
+            by_hash: Dict[str, Any] = {}
             for entity in entities:
+                if entity.get("RowKey") == CLAIM_ROW_KEY:
+                    continue
+                pk = entity.get("PartitionKey", "")
+                existing = by_hash.get(pk)
+                if existing is None or entity.get("RowKey", "") < existing.get("RowKey", ""):
+                    by_hash[pk] = entity
+
+            files = []
+            for entity in by_hash.values():
                 metadata = FileMetadata.from_table_entity(entity).to_dict()
 
                 # Filter by tags if provided
@@ -147,7 +379,7 @@ class FileMetadataManager:
                 files.append(metadata)
 
             # Sort by upload timestamp (most recent first)
-            files.sort(key=lambda x: x['upload_timestamp'], reverse=True)
+            files.sort(key=lambda x: x.get('upload_timestamp', '') or '', reverse=True)
 
             return files
 
@@ -268,10 +500,22 @@ class FileMetadataManager:
 
             odata_filter = " and ".join(odata_parts) if odata_parts else None
 
+            # Always exclude claim rows.
+            claim_filter = f"RowKey ne '{CLAIM_ROW_KEY}'"
             if odata_filter:
-                entities = list(self.table_client.query_entities(odata_filter))
+                odata_filter = f"({odata_filter}) and {claim_filter}"
             else:
-                entities = list(self.table_client.list_entities())
+                odata_filter = claim_filter
+            entities = list(self.table_client.query_entities(odata_filter))
+
+            # De-orphan: keep oldest RowKey per PartitionKey.
+            by_hash: Dict[str, Any] = {}
+            for entity in entities:
+                pk = entity.get("PartitionKey", "")
+                existing = by_hash.get(pk)
+                if existing is None or entity.get("RowKey", "") < existing.get("RowKey", ""):
+                    by_hash[pk] = entity
+            entities = list(by_hash.values())
 
             # Convert to dicts via FileMetadata
             results: List[Dict] = []
@@ -376,6 +620,8 @@ class FileMetadataManager:
             entities = list(self.table_client.list_entities())
             results: List[Dict] = []
             for entity in entities:
+                if entity.get("RowKey") == CLAIM_ROW_KEY:
+                    continue
                 meta = FileMetadata.from_table_entity(entity).to_dict()
                 versions = meta.get("processing_versions", {})
                 if versions.get(process_name) != target_version:

@@ -8,6 +8,7 @@ import AnonymizationPage from "@/components/anonymization/AnonymizationPage";
 import PresentationPage from "@/components/presentations/PresentationPage";
 import TemplatesPage from "@/components/templates/TemplatesPage";
 import TemplateGeneratePage from "@/components/templates/TemplateGeneratePage";
+import IngestionPage from "@/components/ingestion/IngestionPage";
 import { ToastProvider } from "@/components/ui/Toast";
 
 export default function App() {
@@ -19,6 +20,7 @@ export default function App() {
           <Routes>
             <Route path="/chat" element={<ChatPage />} />
             <Route path="/files" element={<FilesPage />} />
+            <Route path="/ingestion" element={<IngestionPage />} />
             <Route path="/explorer" element={<ExplorerPage />} />
             <Route path="/documents" element={<DocumentsPage />} />
             <Route path="/anonymization" element={<AnonymizationPage />} />

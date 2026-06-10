@@ -120,51 +120,88 @@ export function useUploadStream() {
     setIsStreaming(true);
     setUploadProgress("uploading");
 
+    // Assign a stable client id per File up-front. Two files with the same
+    // name still get distinct rows.
+    const genId = () =>
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const fileIds = files.map(() => genId());
+
     const handlers: UploadEventHandler = {
-      onStart: (_total, _fileNames, jobId) => {
+      onStart: (_total, _fileNames, jobId, ingestJobId) => {
         if (jobId) setActiveJobId(jobId);
-        // Pre-populate all files as queued using the known files array
         setUploadSession({
           total: files.length,
           processed: 0,
           skipped: 0,
           failed: 0,
-          files: files.map((f) => ({ name: f.name, stage: "queued" as UploadFileStage, steps: [] })),
+          ingestJobId: ingestJobId ?? null,
+          files: files.map((f, i) => ({
+            id: fileIds[i],
+            name: f.name,
+            stage: "queued" as UploadFileStage,
+            steps: [],
+          })),
           done: false,
         });
       },
 
-      onFileStart: (name) => {
-        updateUploadFile(name, (f) => ({ ...f, stage: "active" as UploadFileStage }));
+      onFileStart: (id, name) => {
+        updateUploadFile(
+          id,
+          (f) => ({ ...f, fileId: id, stage: "active" as UploadFileStage }),
+          name,
+        );
       },
 
-      onStepStart: (name, step, label) => {
-        updateUploadFile(name, (f) => ({
-          ...f,
-          steps: [
-            ...f.steps,
-            { id: step as UploadStepId, label, state: "active" as const },
-          ],
-        }));
+      onStepStart: (id, name, step, label) => {
+        updateUploadFile(
+          id,
+          (f) => ({
+            ...f,
+            steps: [
+              ...f.steps,
+              { id: step as UploadStepId, label, state: "active" as const },
+            ],
+          }),
+          name,
+        );
       },
 
-      onStepDone: (name, step, output) => {
-        updateUploadFile(name, (f) => ({
-          ...f,
-          steps: f.steps.map((s) =>
-            s.id === step ? { ...s, state: "done" as const, output } : s,
-          ),
-        }));
+      onStepDone: (id, name, step, output) => {
+        updateUploadFile(
+          id,
+          (f) => ({
+            ...f,
+            steps: f.steps.map((s) =>
+              s.id === step ? { ...s, state: "done" as const, output } : s,
+            ),
+          }),
+          name,
+        );
       },
 
-      onFileDone: (name, status, extra) => {
-        updateUploadFile(name, (f) => ({
-          ...f,
-          stage: status as UploadFileStage,
-          ...(extra?.chunks !== undefined ? { chunks: extra.chunks } : {}),
-          ...(extra?.error ? { error: extra.error } : {}),
-          ...(extra?.reason ? { reason: extra.reason } : {}),
-        }));
+      onFileDone: (id, name, status, extra) => {
+        updateUploadFile(
+          id,
+          (f) => ({
+            ...f,
+            stage: status as UploadFileStage,
+            ...(extra?.chunks !== undefined ? { chunks: extra.chunks } : {}),
+            ...(extra?.error ? { error: extra.error } : {}),
+            ...(extra?.reason ? { reason: extra.reason } : {}),
+            ...(extra?.reasonCode ? { reasonCode: extra.reasonCode } : {}),
+            ...(extra?.reasonLabel ? { reasonLabel: extra.reasonLabel } : {}),
+            ...(extra?.reasonDetail ? { reasonDetail: extra.reasonDetail } : {}),
+            ...(extra?.severity ? { severity: extra.severity } : {}),
+            ...(extra?.hint ? { hint: extra.hint } : {}),
+            ...(extra?.fileHash ? { fileHash: extra.fileHash } : {}),
+            ...(extra?.duplicateOf ? { duplicateOf: extra.duplicateOf } : {}),
+            ...(extra?.errorClass ? { errorClass: extra.errorClass } : {}),
+          }),
+          name,
+        );
       },
 
       onSummary: (processed, skipped, failed) => {
@@ -180,7 +217,7 @@ export function useUploadStream() {
     };
 
     try {
-      await uploadDocumentsStream(files, tags, handlers);
+      await uploadDocumentsStream(files, tags, handlers, fileIds);
     } catch {
       setUploadProgress("error");
     } finally {
