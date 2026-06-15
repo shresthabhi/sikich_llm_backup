@@ -1,8 +1,9 @@
-import { useState } from "react";
-import type { ChatMessage } from "@/types/api";
+import { memo, useMemo, useState } from "react";
+import type { ChatMessage, SourceItem } from "@/types/api";
 import SourceCard from "./SourceCard";
 import MarkdownRenderer from "./MarkdownRenderer";
 import AgentSteps from "./AgentSteps";
+import { useStreamingText } from "@/hooks/useStreamingText";
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -55,8 +56,51 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-export default function MessageBubble({ message, isStreaming = false, userQuery }: { message: ChatMessage; isStreaming?: boolean; userQuery?: string }) {
+interface PartitionedSources {
+  cited: Array<{ src: SourceItem; idx: number }>;
+  all: Array<{ src: SourceItem; idx: number }>;
+}
+
+function partitionSources(
+  sources: SourceItem[] | undefined,
+  citedIndices: number[] | undefined,
+): PartitionedSources {
+  const all = (sources ?? []).map((src, i) => ({
+    src,
+    idx: src.source_index ?? i + 1,
+  }));
+  if (!citedIndices || citedIndices.length === 0) {
+    return { cited: [], all };
+  }
+  const citedSet = new Set(citedIndices);
+  const cited = all.filter(({ idx }) => citedSet.has(idx));
+  return { cited, all };
+}
+
+interface MessageBubbleProps {
+  message: ChatMessage;
+  isStreaming?: boolean;
+  userQuery?: string;
+}
+
+function MessageBubbleImpl({
+  message,
+  isStreaming = false,
+  userQuery,
+}: MessageBubbleProps) {
   const isUser = message.role === "user";
+  const [showAll, setShowAll] = useState(false);
+  // DOM-direct streaming ref: bypass React reconciliation during token stream
+  // so the per-frame work stays minimal on high-refresh displays.
+  const streamingTextRef = useStreamingText(message.content, isStreaming && !isUser);
+
+  const { cited, all } = useMemo(
+    () => partitionSources(message.sources, message.cited_indices),
+    [message.sources, message.cited_indices],
+  );
+
+  const hasCited = cited.length > 0;
+  const hasAll = all.length > 0;
 
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
@@ -80,18 +124,89 @@ export default function MessageBubble({ message, isStreaming = false, userQuery 
                   isStreaming={isStreaming && !message.content}
                 />
               )}
-              <MarkdownRenderer content={message.content} isStreaming={isStreaming} />
+              {isStreaming ? (
+                // DOM-direct streaming: useStreamingText writes textContent on
+                // the ref'd <div>, bypassing React reconciliation per token so
+                // the per-frame budget stays small even on long answers.
+                // Citation chips + markdown render after isStreaming flips false.
+                <div className="streaming-text-wrap">
+                  <div
+                    ref={streamingTextRef}
+                    className="text-sm leading-relaxed whitespace-pre-wrap break-words"
+                  />
+                  <span className="inline-block animate-pulse streaming-cursor">|</span>
+                </div>
+              ) : (
+                <MarkdownRenderer
+                  content={message.content}
+                  isStreaming={false}
+                  citedIndices={message.cited_indices}
+                  scopeId={message.id}
+                />
+              )}
             </>
           )}
 
-          {!isUser && message.sources && message.sources.length > 0 && (
+          {!isUser && hasCited && (
             <div className="space-y-1.5 pt-2 border-t border-gray-100">
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
-                Sources
+              <p className="text-xs font-medium text-blue-600 uppercase tracking-wide">
+                Cited in answer
               </p>
-              {message.sources.map((s, i) => (
-                <SourceCard key={`${s.file_hash}-${i}`} source={s} query={userQuery} />
+              {cited.map(({ src, idx }) => (
+                <SourceCard
+                  key={`cited-${src.file_hash}-${idx}`}
+                  source={src}
+                  query={userQuery}
+                  domId={`source-${message.id}-${idx}`}
+                  badge={String(idx)}
+                />
               ))}
+            </div>
+          )}
+
+          {!isUser && hasAll && (
+            <div className="space-y-1.5 pt-2 border-t border-gray-100">
+              <button
+                type="button"
+                onClick={() => setShowAll((v) => !v)}
+                className="flex items-center justify-between w-full text-left"
+              >
+                <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+                  {hasCited
+                    ? `All retrieved sources (${all.length})`
+                    : `Sources (${all.length})`}
+                </p>
+                <svg
+                  className={`h-3.5 w-3.5 text-gray-400 transition-transform ${
+                    showAll || !hasCited ? "rotate-180" : ""
+                  }`}
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M19 9l-7 7-7-7"
+                  />
+                </svg>
+              </button>
+              {(showAll || !hasCited) &&
+                all.map(({ src, idx }) => {
+                  const isCited = message.cited_indices?.includes(idx) ?? false;
+                  // Cited entries already have domId in the top panel; avoid duplicate IDs.
+                  return (
+                    <SourceCard
+                      key={`all-${src.file_hash}-${idx}`}
+                      source={src}
+                      query={userQuery}
+                      domId={hasCited ? undefined : `source-${message.id}-${idx}`}
+                      badge={String(idx)}
+                      variant={isCited ? "default" : "muted"}
+                    />
+                  );
+                })}
             </div>
           )}
         </div>
@@ -106,3 +221,24 @@ export default function MessageBubble({ message, isStreaming = false, userQuery 
     </div>
   );
 }
+
+/** Custom equality so prior (non-streaming) bubbles skip re-render when only the
+ *  tail streaming bubble's content changes. We compare the fields that actually
+ *  affect visual output; deep-comparing markdown content would defeat the point. */
+function arePropsEqual(prev: MessageBubbleProps, next: MessageBubbleProps): boolean {
+  if (prev.isStreaming !== next.isStreaming) return false;
+  if (prev.userQuery !== next.userQuery) return false;
+  const a = prev.message;
+  const b = next.message;
+  if (a === b) return true;
+  if (a.id !== b.id) return false;
+  if (a.content !== b.content) return false;
+  if (a.isPlaceholder !== b.isPlaceholder) return false;
+  if ((a.sources?.length ?? 0) !== (b.sources?.length ?? 0)) return false;
+  if ((a.cited_indices?.length ?? 0) !== (b.cited_indices?.length ?? 0)) return false;
+  if ((a.steps?.length ?? 0) !== (b.steps?.length ?? 0)) return false;
+  return true;
+}
+
+const MessageBubble = memo(MessageBubbleImpl, arePropsEqual);
+export default MessageBubble;

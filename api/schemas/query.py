@@ -21,8 +21,10 @@ class SourceItem(BaseModel):
     snippet: str = ""
     file_hash: str = ""
     view_url: Optional[str] = None
+    source_index: int = 0  # 1-based index aligned with [N] markers in answer text; 0 means unset
 
 
 class QueryResult(BaseModel):
     answer: str
     sources: List[SourceItem] = []
+    cited_indices: List[int] = []  # subset of source_index values the LLM cited inline

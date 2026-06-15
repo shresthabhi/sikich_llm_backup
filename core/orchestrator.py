@@ -403,32 +403,25 @@ class EnhancedAzureRAGOrchestrator:
         """
         return self.ingest_service.ingest_and_index(uploaded_files, tags, progress_callback)
 
-    def ask(self, query: str) -> Tuple[str, List[Dict]]:
+    def ask(self, query: str) -> Tuple[str, List[Dict], List[int]]:
         """
-        Query the RAG system and return answer with sources.
+        Query the RAG system and return answer with sources + inline citation indices.
 
         Delegates to QueryService.
 
-        Args:
-            query: User's question
-
         Returns:
-            Tuple of (answer, sources)
+            Tuple of (answer, sources, cited_indices)
         """
         return self.query_service.ask(query)
 
-    def ask_agent(self, query: str, chat_history: List[Dict] = None) -> Tuple[str, List[Dict]]:
+    def ask_agent(self, query: str, chat_history: List[Dict] = None) -> Tuple[str, List[Dict], List[int]]:
         """
         Query the RAG system using the agentic approach with multi-step reasoning.
 
         Delegates to QueryService.
 
-        Args:
-            query: User's question
-            chat_history: Optional list of previous messages for context
-
         Returns:
-            Tuple of (answer, sources)
+            Tuple of (answer, sources, cited_indices)
         """
         return self.query_service.ask_agent(query, chat_history)
 

@@ -13,6 +13,7 @@ export function useAsk() {
     finalizeStream,
     addStep,
     patchMessageContent,
+    setCitedIndices,
     setLoading,
     setAbortController,
     messages,
@@ -50,8 +51,10 @@ export function useAsk() {
           (err) => appendToken(msgId, `\n\nError: ${err}`),
           ctrl.signal,
           (step) => addStep(msgId, step),
-          // answer_patch: replace streamed tokens with guaranteed-redacted answer
-          (redacted) => patchMessageContent(msgId, redacted),
+          // answer_patch: replace streamed tokens with normalized/redacted answer
+          (patched) => patchMessageContent(msgId, patched),
+          // cited_indices: 1-based source_index subset the LLM referenced inline
+          (cited) => setCitedIndices(msgId, cited),
         );
       } catch (err) {
         // User-initiated abort — silent, no error shown

@@ -130,11 +130,13 @@ export interface SourceItem {
   snippet: string;
   file_hash: string;
   view_url: string | null;
+  source_index?: number;
 }
 
 export interface QueryResult {
   answer: string;
   sources: SourceItem[];
+  cited_indices?: number[];
 }
 
 /* ── Templates (legacy) ───────────────────────────────── */
@@ -341,6 +343,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   sources?: SourceItem[];
+  cited_indices?: number[];
   steps?: AgentStep[];
   timestamp: number;
   /** True while showing a placeholder (e.g. anonymized-mode "Generating secure

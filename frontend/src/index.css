@@ -24,3 +24,36 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* Citation chip highlight — applied to SourceCard when a [N] chip is clicked. */
+@keyframes citation-flash-anim {
+  0%   { background-color: rgb(254 240 138); box-shadow: 0 0 0 3px rgb(253 224 71); }
+  100% { background-color: inherit;          box-shadow: 0 0 0 0   transparent; }
+}
+
+.citation-flash {
+  animation: citation-flash-anim 1.5s ease-out;
+}
+
+/* Streaming layout / paint isolation.
+ * - `contain: layout style paint` isolates each bubble so a streaming bubble's
+ *   layout/paint cost stays inside its own subtree; sibling bubbles don't
+ *   re-layout when a token lands.
+ * - `content-visibility: auto` on the scroll container's children lets the
+ *   browser skip painting offscreen bubbles entirely.
+ * - `transform: translateZ(0)` on the streaming cursor promotes the pulse
+ *   animation to the compositor, off the main thread. */
+.message-list-scroll > * {
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 80px;
+}
+
+.streaming-text-wrap {
+  contain: layout style;
+}
+
+.streaming-cursor {
+  transform: translateZ(0);
+  will-change: opacity;
+}
