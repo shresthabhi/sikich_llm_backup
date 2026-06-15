@@ -848,16 +848,57 @@ class IngestService(BaseService):
         except Exception as e:
             self.logger.error(f"Failed to generate summary for {file_hash}: {e}", exc_info=True)
 
+    def _load_full_document_text(self, file_hash: str, metadata_obj: FileMetadata) -> str:
+        """Download original blob and return full extracted text for entity extraction."""
+        try:
+            blob_name = metadata_obj.blob_name
+            if not blob_name:
+                meta_dict = self.metadata_repo.get_by_hash(file_hash)
+                blob_name = (meta_dict or {}).get('blob_name', '')
+            if not blob_name:
+                return ""
+            blob_data = self.blob_repo.download(blob_name)
+            if not blob_data:
+                return ""
+            suffix = os.path.splitext(metadata_obj.original_filename)[1] or f".{metadata_obj.file_type}"
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(blob_data)
+                tmp_path = tmp.name
+            try:
+                docs = self.file_processor.load_document(tmp_path, metadata_obj.file_type)
+                return " ".join([d.page_content for d in docs])
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        except Exception as e:
+            self.logger.warning(f"Blob download for entity extraction failed for {file_hash[:8]}: {e}")
+            return ""
+
     def _extract_and_save_entities(self, file_hash: str, version: str, metadata_obj: FileMetadata):
         self.logger.debug(f"Starting entity extraction for {file_hash}")
         try:
-            retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
-            if not retrieved_chunks:
-                self.logger.warning(f"Cannot extract entities: no chunks for {file_hash}.")
-                return
-
-            text_for_extraction = " ".join([chunk.page_content for chunk in retrieved_chunks])
             entity_limit = self._get_text_limit("entity_extraction_chars", 20000)
+
+            # Download full document from blob for deterministic coverage.
+            # Semantic search misses financial sections in large documents — they use
+            # different vocabulary and lose out to other documents at k=50.
+            full_text = self._load_full_document_text(file_hash, metadata_obj)
+
+            if full_text:
+                # First half: scope/client/project context (document beginning).
+                # Last half: financial terms, billing rates, payment appendices (document end).
+                half = entity_limit // 2
+                if len(full_text) > entity_limit:
+                    text_for_extraction = full_text[:half] + "\n\n[...]\n\n" + full_text[-half:]
+                else:
+                    text_for_extraction = full_text
+            else:
+                # Blob download failed — fall back to semantic search.
+                retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
+                if not retrieved_chunks:
+                    self.logger.warning(f"Cannot extract entities: no text available for {file_hash}.")
+                    return
+                text_for_extraction = " ".join([c.page_content for c in retrieved_chunks])[:entity_limit]
 
             entity_prompt = (
                 "From the following document content, extract key entities as a valid JSON object with these keys:\n"
