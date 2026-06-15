@@ -153,57 +153,93 @@ class MultiFormatProcessor:
 
     def _load_word(self, file_path: str) -> List[Document]:
         """
-        Load Word document with fallback handling for complex tables
+        Load Word document with fallback handling.
+
+        Primary path uses UnstructuredWordDocumentLoader (richer element
+        parsing). Falls back to python-docx for ANY primary-path failure,
+        including:
+          - ``unstructured`` not installed (ImportError / ModuleNotFoundError)
+          - table parsing bugs ('_Row' object has no attribute 'grid_cols_before')
+          - any other Unstructured runtime error
+
+        python-docx (``python-docx`` in requirements) covers paragraph + table
+        text and is always available, so a missing/broken ``unstructured`` no
+        longer hard-fails ingestion.
 
         Args:
             file_path: Path to Word file
 
         Returns:
             List of Document objects
+
+        Raises:
+            Exception only if BOTH loaders fail.
         """
         try:
             from langchain_community.document_loaders import UnstructuredWordDocumentLoader
             loader = UnstructuredWordDocumentLoader(file_path)
             documents = loader.load()
-            return documents
-        except AttributeError as e:
-            # Handle table parsing errors (e.g., '_Row' object has no attribute 'grid_cols_before')
-            if "'_Row' object has no attribute" in str(e) or "grid_cols_before" in str(e):
-                print(f"Warning: UnstructuredWordDocumentLoader failed with table parsing error. Using fallback method for {file_path}")
-                try:
-                    # Fallback: Use python-docx directly for simple text extraction
-                    from docx import Document as DocxDocument
-                    doc = DocxDocument(file_path)
-
-                    # Extract all text from paragraphs
-                    text_content = []
-                    for para in doc.paragraphs:
-                        if para.text.strip():
-                            text_content.append(para.text)
-
-                    # Extract text from tables
-                    for table in doc.tables:
-                        for row in table.rows:
-                            row_text = []
-                            for cell in row.cells:
-                                if cell.text.strip():
-                                    row_text.append(cell.text.strip())
-                            if row_text:
-                                text_content.append(" | ".join(row_text))
-
-                    full_text = "\n\n".join(text_content)
-
-                    return [Document(
-                        page_content=full_text,
-                        metadata={"source": file_path, "loader": "python-docx-fallback"}
-                    )]
-                except Exception as e2:
-                    raise Exception(f"Failed to load Word document with both loaders. UnstructuredLoader: {e}, python-docx: {e2}")
-            else:
-                # Re-raise if it's a different AttributeError
-                raise Exception(f"Failed to load Word document: {e}")
+            if documents:
+                return documents
+            # Empty result — fall through to python-docx (some .doc files
+            # yield nothing via Unstructured but parse fine with python-docx).
+            print(f"Warning: UnstructuredWordDocumentLoader returned no content for {file_path}. Trying python-docx.")
+            return self._load_word_with_python_docx(file_path)
+        except (ImportError, ModuleNotFoundError) as e:
+            # ``unstructured`` (or a transitive dep) is missing — use fallback.
+            print(f"Warning: 'unstructured' unavailable ({e}). Using python-docx fallback for {file_path}.")
+            return self._load_word_with_python_docx(file_path, primary_error=e)
         except Exception as e:
-            raise Exception(f"Failed to load Word document: {e}")
+            # Table parsing bugs and any other Unstructured runtime error.
+            print(f"Warning: UnstructuredWordDocumentLoader failed ({type(e).__name__}: {e}). Using python-docx fallback for {file_path}.")
+            return self._load_word_with_python_docx(file_path, primary_error=e)
+
+    def _load_word_with_python_docx(self, file_path: str, primary_error: Exception = None) -> List[Document]:
+        """
+        Fallback Word loader using python-docx for plain text + table extraction.
+
+        Args:
+            file_path: Path to .docx file
+            primary_error: the exception from the primary loader, for richer
+                error reporting if this fallback also fails.
+
+        Returns:
+            Single-Document list with concatenated paragraph + table text.
+
+        Raises:
+            Exception if python-docx also fails (surfaces both errors).
+        """
+        try:
+            from docx import Document as DocxDocument
+            doc = DocxDocument(file_path)
+
+            text_content = []
+            for para in doc.paragraphs:
+                if para.text.strip():
+                    text_content.append(para.text)
+
+            for table in doc.tables:
+                for row in table.rows:
+                    row_text = []
+                    for cell in row.cells:
+                        if cell.text.strip():
+                            row_text.append(cell.text.strip())
+                    if row_text:
+                        text_content.append(" | ".join(row_text))
+
+            full_text = "\n\n".join(text_content)
+
+            return [Document(
+                page_content=full_text,
+                metadata={"source": file_path, "loader": "python-docx-fallback"}
+            )]
+        except Exception as e2:
+            if primary_error is not None:
+                raise Exception(
+                    f"Failed to load Word document with both loaders. "
+                    f"Primary: {primary_error}; python-docx: {e2}"
+                )
+            raise Exception(f"Failed to load Word document with python-docx: {e2}")
 
     def _load_powerpoint(self, file_path: str) -> List[Document]:
         """
@@ -243,21 +279,64 @@ class MultiFormatProcessor:
 
     def _load_text(self, file_path: str) -> List[Document]:
         """
-        Load text file
+        Load a text file, tolerant of non-UTF-8 encodings.
+
+        Real-world .txt/.md/.csv files are frequently saved as Windows-1252
+        (cp1252) — Word-pasted "smart quotes", em-dashes, etc. produce bytes
+        that are invalid UTF-8 and used to hard-fail ingestion at the extract
+        step (which left no blob, so retry was impossible either).
+
+        Strategy: try a prioritized list of encodings, then charset
+        autodetect, then latin-1 as an always-succeeds last resort (latin-1
+        maps every byte 0x00-0xFF, so it never raises — worst case is minor
+        mojibake, which still indexes and searches).
 
         Args:
             file_path: Path to text file
 
         Returns:
             List of Document objects
+
+        Raises:
+            Exception only if every strategy fails (effectively never, since
+            latin-1 cannot raise UnicodeDecodeError).
         """
+        from langchain_community.document_loaders import TextLoader
+
+        # Ordered: strict UTF-8 first (most files), BOM variant, then the
+        # dominant Windows codepage for office documents.
+        candidate_encodings = ("utf-8", "utf-8-sig", "cp1252")
+        last_err: Exception = None
+
+        for enc in candidate_encodings:
+            try:
+                docs = TextLoader(file_path, encoding=enc).load()
+                if enc != "utf-8":
+                    print(f"Loaded text file {file_path} using encoding '{enc}' (non-UTF-8).")
+                return docs
+            except Exception as e:
+                # TextLoader wraps UnicodeDecodeError in RuntimeError, so catch broad.
+                last_err = e
+                continue
+
+        # charset-normalizer powered autodetect (langchain dependency).
         try:
-            from langchain_community.document_loaders import TextLoader
-            loader = TextLoader(file_path)
-            documents = loader.load()
-            return documents
+            docs = TextLoader(file_path, autodetect_encoding=True).load()
+            print(f"Loaded text file {file_path} via charset autodetect.")
+            return docs
         except Exception as e:
-            raise Exception(f"Failed to load text file: {e}")
+            last_err = e
+
+        # Last resort: latin-1 decodes any byte stream without raising.
+        try:
+            docs = TextLoader(file_path, encoding="latin-1").load()
+            print(f"Loaded text file {file_path} using latin-1 fallback (possible mojibake).")
+            return docs
+        except Exception as e:
+            raise Exception(
+                f"Failed to load text file after trying utf-8, cp1252, "
+                f"autodetect and latin-1: {e} (last error: {last_err})"
+            )
 
     def _load_image(self, file_path: str) -> List[Document]:
         """

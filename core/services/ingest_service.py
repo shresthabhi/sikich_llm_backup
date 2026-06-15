@@ -4,18 +4,93 @@ import os
 import uuid
 import json
 import tempfile
-from datetime import datetime
-from typing import List, Dict, Optional, Callable, Any
+import threading
+from collections import OrderedDict
+from datetime import datetime, timezone
+from typing import List, Dict, Optional, Callable, Any, Tuple
 from langchain_community.vectorstores import AzureSearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from .base_service import BaseService
 from ..llm import LLMProvider
 from ..models.metadata import FileMetadata
+from ..models.upload_result import (
+    FileUploadOutcome,
+    ReasonCode,
+    Status as OutcomeStatus,
+    DuplicateRef,
+    classify_exception,
+)
 from ..repositories import MetadataRepository, BlobRepository
 from ..repositories.graph_repository import GraphRepository
+
+
+def _utc_now_iso() -> str:
+    """tz-aware UTC now as naive ISO 8601 string.
+
+    Drop-in replacement for the deprecated `datetime.utcnow().isoformat()`.
+    Produces the same wire format (no `+00:00` suffix) so downstream
+    parsers and table-storage rows stay byte-identical.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 from ..processing.file_processor import MultiFormatProcessor
 from ..processing.deduplication import DeduplicationService
+
+
+# ---------------------------------------------------------------------------
+# Per-hash in-process lock registry
+# ---------------------------------------------------------------------------
+# Bounded LRU. threading.Lock is not weak-referenceable, so we hand-manage
+# eviction with a refcount, falling back to FIFO eviction if the dict ever
+# exceeds _HASH_LOCKS_LIMIT (DOS guard).
+# Acquisition is non-blocking; a collision returns DUPLICATE_IN_BATCH.
+
+_HASH_LOCKS: "OrderedDict[str, threading.Lock]" = OrderedDict()
+_HASH_LOCKS_REFCOUNT: Dict[str, int] = {}
+_HASH_LOCKS_GUARD = threading.Lock()
+_HASH_LOCKS_LIMIT = 10_000
+
+
+def _acquire_hash_lock(file_hash: str) -> Optional[threading.Lock]:
+    """Non-blocking acquire of the per-hash lock.
+
+    Returns the acquired lock on success, None if already held by another
+    ingest worker in this process.
+    """
+    with _HASH_LOCKS_GUARD:
+        lock = _HASH_LOCKS.get(file_hash)
+        if lock is None:
+            if len(_HASH_LOCKS) >= _HASH_LOCKS_LIMIT:
+                _HASH_LOCKS.popitem(last=False)
+            lock = threading.Lock()
+            _HASH_LOCKS[file_hash] = lock
+            _HASH_LOCKS_REFCOUNT[file_hash] = 0
+        _HASH_LOCKS_REFCOUNT[file_hash] = _HASH_LOCKS_REFCOUNT.get(file_hash, 0) + 1
+
+    if lock.acquire(blocking=False):
+        return lock
+
+    with _HASH_LOCKS_GUARD:
+        _HASH_LOCKS_REFCOUNT[file_hash] = _HASH_LOCKS_REFCOUNT.get(file_hash, 1) - 1
+        if _HASH_LOCKS_REFCOUNT[file_hash] <= 0:
+            _HASH_LOCKS_REFCOUNT.pop(file_hash, None)
+            _HASH_LOCKS.pop(file_hash, None)
+    return None
+
+
+def _release_hash_lock(file_hash: str, lock: threading.Lock) -> None:
+    """Release and best-effort evict from the registry."""
+    try:
+        lock.release()
+    except RuntimeError:
+        pass
+    with _HASH_LOCKS_GUARD:
+        count = _HASH_LOCKS_REFCOUNT.get(file_hash, 1) - 1
+        if count <= 0:
+            _HASH_LOCKS_REFCOUNT.pop(file_hash, None)
+            _HASH_LOCKS.pop(file_hash, None)
+        else:
+            _HASH_LOCKS_REFCOUNT[file_hash] = count
 
 
 class IngestService(BaseService):
@@ -135,24 +210,35 @@ class IngestService(BaseService):
                     break
 
             try:
-                # Process single file
-                file_result = self._process_single_file(
+                outcome = self._process_single_file(
                     file, tags, idx, total_files, progress_callback
                 )
 
-                # Update results based on file_result
-                if file_result['status'] == 'processed':
+                detail = {
+                    "filename": outcome.filename,
+                    "file_id": outcome.file_id,
+                    "status": outcome.status.value,
+                    "reason_code": outcome.reason_code.value,
+                    "reason_label": outcome.reason_label,
+                    "reason_detail": outcome.reason_detail,
+                }
+                if outcome.status == OutcomeStatus.PROCESSED:
                     results['processed'] += 1
-                    results['details'].append(file_result['message'])
-                elif file_result['status'] == 'duplicate':
-                    results['duplicates'].append(file_result['data'])
+                    results['details'].append(detail)
+                elif outcome.status == OutcomeStatus.SKIPPED:
                     results['skipped'] += 1
-                elif file_result['status'] == 'cancelled':
-                    results['details'].append(file_result['message'])
-                    break
-                elif file_result['status'] == 'failed':
+                    results['details'].append(detail)
+                    if outcome.reason_code == ReasonCode.DUPLICATE_EXISTING:
+                        dup_payload = {
+                            "filename": outcome.filename,
+                            "existing_metadata": (
+                                outcome.duplicate_of.as_dict() if outcome.duplicate_of else None
+                            ),
+                        }
+                        results['duplicates'].append(dup_payload)
+                else:  # FAILED
                     results['failed'] += 1
-                    results['details'].append(file_result['message'])
+                    results['details'].append(detail)
 
             except Exception as e:
                 self.logger.error(f"[{idx}/{total_files}] Error processing {file.name}: {str(e)}", exc_info=True)
@@ -177,16 +263,37 @@ class IngestService(BaseService):
         total_files: int,
         progress_callback: Optional[Callable],
         step_callback: Optional[Callable] = None,
-    ) -> Dict:
+        file_id: Optional[str] = None,
+    ) -> FileUploadOutcome:
         """
         Process a single file through the ingestion pipeline.
 
+        Returns a FileUploadOutcome (structured result). Caller is
+        responsible for serializing to the SSE event payload (see
+        outcome.as_event_payload()) or to the legacy /upload dict (see
+        ingest_and_index).
+
         Args:
-            step_callback: Optional callable(filename, step_id, state, message)
-                           state is "start" or "done". Called around each major step.
+            file: file-like object with .name and .getvalue()
+            file_id: client-correlation id. Defaults to a server-generated
+                     uuid4 when omitted.
+            step_callback: optional callable(filename, step_id, state, message)
+
+        Concurrency: serialized per file_hash by both an in-process lock
+        (_HASH_LOCKS) and an Azure Table claim row (claim_hash). Both
+        layers must agree before any blob/chunk/index work begins.
         """
+        if file_id is None:
+            file_id = str(uuid.uuid4())
+
         tmp_path = None
         blob_name = None
+        file_hash: Optional[str] = None
+        lock: Optional[threading.Lock] = None
+        claimed = False
+        blob_uploaded = False           # True once original bytes are in blob storage
+        indexed_ids: Optional[List[str]] = None
+        outcome: Optional[FileUploadOutcome] = None  # inspected by finally for cleanup
 
         def _cb(step: str, state: str, message: str) -> None:
             if step_callback:
@@ -196,72 +303,196 @@ class IngestService(BaseService):
                     pass
 
         try:
-            # 1. Calculate hash & check for duplicates
+            # 0. Empty-file guard (cheap). No hash/claim/blob yet → no cleanup.
+            file_bytes = file.getvalue()
+            if not file_bytes:
+                outcome = FileUploadOutcome(
+                    filename=file.name,
+                    file_id=file_id,
+                    status=OutcomeStatus.FAILED,
+                    reason_code=ReasonCode.EMPTY_FILE,
+                    reason_detail="File contains zero bytes.",
+                )
+                return outcome
+
+            # 1. Hash + duplicate check.
             _cb("hash", "start", "Computing file hash")
-            file_hash = self.dedup_service.calculate_hash(file.getvalue())
+            file_hash = self.dedup_service.calculate_hash(file_bytes)
             _cb("hash", "done", f"{file_hash[:12]}...")
 
             is_dup, existing = self.dedup_service.check_duplicate(file_hash)
             if is_dup:
-                self.logger.warning(f"Duplicate detected: {file.name} (hash: {file_hash[:16]}...)")
-                return {'status': 'duplicate', 'data': {'file': file, 'filename': file.name, 'existing_metadata': existing}}
+                self.logger.info(
+                    f"Skip {file.name}: already in library (hash {file_hash[:16]}...)"
+                )
+                dup_ref = None
+                if isinstance(existing, dict):
+                    dup_ref = DuplicateRef(
+                        file_hash=existing.get("file_hash", file_hash),
+                        filename=existing.get("original_filename", ""),
+                    )
+                outcome = FileUploadOutcome(
+                    filename=file.name,
+                    file_id=file_id,
+                    status=OutcomeStatus.SKIPPED,
+                    reason_code=ReasonCode.DUPLICATE_EXISTING,
+                    reason_detail=(
+                        f"This file matches an existing document"
+                        + (f' "{dup_ref.filename}"' if dup_ref and dup_ref.filename else "")
+                        + "."
+                    ),
+                    file_hash=file_hash,
+                    duplicate_of=dup_ref,
+                )
+                return outcome
+
+            # 2. In-process per-hash lock (non-blocking).
+            lock = _acquire_hash_lock(file_hash)
+            if lock is None:
+                self.logger.info(
+                    f"Skip {file.name}: same hash being processed in this batch "
+                    f"({file_hash[:16]}...)"
+                )
+                outcome = FileUploadOutcome(
+                    filename=file.name,
+                    file_id=file_id,
+                    status=OutcomeStatus.SKIPPED,
+                    reason_code=ReasonCode.DUPLICATE_IN_BATCH,
+                    reason_detail=(
+                        "Another file with the same content was already being "
+                        "processed in this batch."
+                    ),
+                    file_hash=file_hash,
+                )
+                return outcome
+
+            # 3. Cross-process atomic claim via Azure Table.
+            claimed = self.metadata_repo.claim_hash(file_hash, file.name)
+            if not claimed:
+                self.logger.info(
+                    f"Skip {file.name}: claim held by another worker "
+                    f"({file_hash[:16]}...)"
+                )
+                outcome = FileUploadOutcome(
+                    filename=file.name,
+                    file_id=file_id,
+                    status=OutcomeStatus.SKIPPED,
+                    reason_code=ReasonCode.DUPLICATE_IN_BATCH,
+                    reason_detail=(
+                        "Another upload worker is already ingesting this file."
+                    ),
+                    file_hash=file_hash,
+                )
+                return outcome
+
+            # 4. Upload original bytes to blob storage FIRST — before extract.
+            #    Rationale: if any downstream step (extract/chunk/index/metadata)
+            #    fails, the original file is already safely stored, so a
+            #    server-side retry-from-blob can re-run the pipeline without a
+            #    client re-upload. Non-retryable failures (unsupported type)
+            #    delete this blob again in the finally cleanup, so storage is
+            #    not polluted by junk files.
+            blob_name = f"{file_hash}_{file.name}"
+            try:
+                file.seek(0)
+                _cb("upload", "start", "Uploading to storage")
+                self.blob_repo.upload(file_bytes, blob_name)
+                blob_uploaded = True
+                _cb("upload", "done", f"{len(file_bytes) // 1024} KB uploaded")
+            except Exception as e:
+                self.logger.error(f"Blob upload failed for {file.name}: {e}", exc_info=True)
+                outcome = FileUploadOutcome(
+                    filename=file.name, file_id=file_id, status=OutcomeStatus.FAILED,
+                    reason_code=ReasonCode.BLOB_UPLOAD_FAILED,
+                    reason_detail=str(e), file_hash=file_hash,
+                    error_class=type(e).__name__,
+                )
+                return outcome
 
             with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{file.name}") as tmp:
-                tmp.write(file.getvalue())
+                tmp.write(file_bytes)
                 tmp_path = tmp.name
 
-            # 2. Process, convert, and load document
-            file_type = self.file_processor.detect_file_type(file.name, file.getvalue())
-            if not self.file_processor.is_supported(file_type):
-                tmp_path = self.file_processor.convert_to_pdf(tmp_path, file_type)
-                file_type = 'pdf'
+            # 5. Detect type, convert if needed, load (extract).
+            try:
+                file_type = self.file_processor.detect_file_type(file.name, file_bytes)
+                if not self.file_processor.is_supported(file_type):
+                    tmp_path = self.file_processor.convert_to_pdf(tmp_path, file_type)
+                    file_type = 'pdf'
+            except Exception as e:
+                self.logger.error(f"Unsupported / conversion failed for {file.name}: {e}")
+                outcome = FileUploadOutcome(
+                    filename=file.name,
+                    file_id=file_id,
+                    status=OutcomeStatus.FAILED,
+                    reason_code=ReasonCode.UNSUPPORTED_TYPE,
+                    reason_detail=f"Could not load this file type: {e}",
+                    file_hash=file_hash,
+                    error_class=type(e).__name__,
+                )
+                return outcome
 
             _cb("extract", "start", "Extracting text")
             documents = self.file_processor.load_document(tmp_path, file_type)
             _cb("extract", "done", f"{len(documents)} page(s) extracted")
 
-            # 3. Upload to Blob Storage
-            blob_name = f"{file_hash}_{file.name}"
-            file.seek(0)
-            _cb("upload", "start", "Uploading to storage")
-            self.blob_repo.upload(file.getvalue(), blob_name)
-            _cb("upload", "done", f"{len(file.getvalue()) // 1024} KB uploaded")
-
-            # 4. Add metadata to chunks (ORIGINAL)
-            chunk_ids = []
+            # 6. Add per-chunk metadata.
+            chunk_ids: List[str] = []
             for doc in documents:
                 doc_id = str(uuid.uuid4())
                 doc.metadata.update({
                     'document_id': doc_id, 'file_hash': file_hash,
-                    'original_filename': file.name, 'upload_timestamp': datetime.utcnow().isoformat(),
+                    'original_filename': file.name,
+                    'upload_timestamp': _utc_now_iso(),
                     'is_anonymized': 'false',
                 })
                 chunk_ids.append(doc_id)
 
-            # 5. Chunk and index
+            # 7. Chunk + index.
             _cb("chunk", "start", "Chunking & indexing")
-            chunks = self.text_splitter.split_documents(documents)
+            try:
+                chunks = self.text_splitter.split_documents(documents)
+            except Exception as e:
+                self.logger.error(f"Chunking failed for {file.name}: {e}", exc_info=True)
+                outcome = FileUploadOutcome(
+                    filename=file.name, file_id=file_id, status=OutcomeStatus.FAILED,
+                    reason_code=ReasonCode.CHUNKING_FAILED,
+                    reason_detail=str(e), file_hash=file_hash,
+                    error_class=type(e).__name__,
+                )
+                return outcome
             for chunk in chunks:
                 chunk.metadata['is_anonymized'] = 'false'
-            indexed_ids = self.vector_store.add_documents(chunks)
-            self._patch_anonymization_field(indexed_ids, 'false')
+            try:
+                indexed_ids = self.vector_store.add_documents(chunks)
+                self._patch_anonymization_field(indexed_ids, 'false')
+            except Exception as e:
+                self.logger.error(f"Indexing failed for {file.name}: {e}", exc_info=True)
+                outcome = FileUploadOutcome(
+                    filename=file.name, file_id=file_id, status=OutcomeStatus.FAILED,
+                    reason_code=ReasonCode.INDEXING_FAILED,
+                    reason_detail=str(e), file_hash=file_hash,
+                    error_class=type(e).__name__,
+                )
+                return outcome
             _cb("chunk", "done", f"{len(chunks)} chunks indexed")
 
-            # 6. Prepare metadata object
+            # 8. Prepare metadata object.
             file_metadata = FileMetadata(
                 file_hash=file_hash,
                 original_filename=file.name,
-                file_size=len(file.getvalue()),
+                file_size=len(file_bytes),
                 file_type=file_type,
                 tags=tags or [],
                 blob_name=blob_name,
                 chunk_ids=chunk_ids,
                 status='indexed',
-                upload_timestamp=datetime.utcnow().isoformat(),
+                upload_timestamp=_utc_now_iso(),
                 processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"},
             )
 
-            # 7. Enrichment Steps
+            # 9. Enrichment (best-effort; each step swallows its own errors
+            # so a failure in summary/entities/graph never blocks final save).
             _cb("summary", "start", "Generating summary")
             self._generate_and_save_summary(file_hash, "v1_gpt35_fast", file_metadata)
             summary_text = file_metadata.short_summary or ""
@@ -274,20 +505,17 @@ class IngestService(BaseService):
             entities_preview = f"Client: {client}" if client else "Entities extracted"
             _cb("entities", "done", entities_preview)
 
-            # 7b. Document classification (best-effort)
             _cb("classify", "start", "Classifying document type")
             self._classify_document_type(file_hash, "v1_gpt35_fast", file_metadata)
             doc_cat = file_metadata.document_category or "Unknown"
             _cb("classify", "done", f"Category: {doc_cat}")
 
-            # Patch document_category onto already-indexed chunks
             if file_metadata.document_category and self.search_client:
                 try:
                     self._patch_chunk_field(indexed_ids, "document_category", file_metadata.document_category)
                 except Exception as e:
                     self.logger.warning(f"Failed to patch document_category on chunks: {e}")
 
-            # 7c. Graph population (if configured, best-effort)
             if self.graph_repo:
                 try:
                     _cb("graph", "start", "Populating knowledge graph")
@@ -296,33 +524,210 @@ class IngestService(BaseService):
                 except Exception as e:
                     self.logger.warning(f"Graph population failed for {file_hash}, continuing: {e}")
 
-            # 7c. Dynamic graph extraction (if configured, best-effort)
             if self.graph_repo:
                 try:
                     self._extract_dynamic_graph(file_hash, "v1", file_metadata)
                 except Exception as e:
                     self.logger.warning(f"Dynamic graph extraction failed for {file_hash}, continuing: {e}")
 
-            # 8. Save final metadata
-            self.metadata_repo.save(file_metadata.to_dict())
+            # 10. Finalize: write real row, delete claim. After this the
+            # claim is owned by the real row's lifecycle.
+            try:
+                self.metadata_repo.finalize_hash(file_hash, file_metadata.to_dict())
+                claimed = False  # ownership transferred; do not release in finally.
+            except Exception as e:
+                self.logger.error(f"Metadata save failed for {file.name}: {e}", exc_info=True)
+                # Index succeeded but metadata didn't land. This is RETRYABLE:
+                # the finally block keeps the blob and rolls back the chunks so
+                # a retry re-indexes cleanly.
+                outcome = FileUploadOutcome(
+                    filename=file.name, file_id=file_id, status=OutcomeStatus.FAILED,
+                    reason_code=ReasonCode.METADATA_SAVE_FAILED,
+                    reason_detail=str(e), file_hash=file_hash,
+                    error_class=type(e).__name__,
+                )
+                return outcome
 
             self.logger.info(f"[{idx}/{total_files}] Successfully processed and enriched {file.name}")
-            return {
-                'status': 'processed',
-                'message': f" {file.name}: Successfully indexed ({len(chunks)} chunks)",
-                'chunks': len(chunks),
-            }
+            outcome = FileUploadOutcome(
+                filename=file.name,
+                file_id=file_id,
+                status=OutcomeStatus.PROCESSED,
+                reason_code=ReasonCode.INDEXED,
+                reason_detail=f"Indexed {len(chunks)} chunks.",
+                file_hash=file_hash,
+                chunks=len(chunks),
+            )
+            return outcome
 
         except Exception as e:
             self.logger.error(f"Error processing {file.name}: {e}", exc_info=True)
-            # Cleanup on failure
-            if blob_name:
-                self.blob_repo.delete(blob_name)
-            return {'status': 'failed', 'message': f" {file.name}: {str(e)}"}
+            code = classify_exception(e)
+            outcome = FileUploadOutcome(
+                filename=file.name,
+                file_id=file_id,
+                status=OutcomeStatus.FAILED,
+                reason_code=code,
+                reason_detail=str(e),
+                file_hash=file_hash,
+                error_class=type(e).__name__,
+            )
+            return outcome
 
         finally:
+            # 1. Temp file always cleaned.
             if tmp_path and os.path.exists(tmp_path):
-                os.remove(tmp_path)
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+            # 2. Failure cleanup, centralized + keyed on retryability. Only
+            #    runs once we hold a hash and the outcome is a real FAILED
+            #    (skips/success do their own bookkeeping). The single rule:
+            #      retryable + blob stored  → KEEP blob (retry needs it),
+            #                                  delete chunks, release claim.
+            #      otherwise                → delete blob + chunks, release claim.
+            if (outcome is not None
+                    and outcome.status == OutcomeStatus.FAILED
+                    and file_hash):
+                keep_blob = outcome.is_retryable and blob_uploaded
+                try:
+                    self._cleanup_failed_ingest(
+                        file_hash,
+                        blob_name if blob_uploaded else None,
+                        indexed_ids,
+                        delete_blob=not keep_blob,
+                    )
+                    claimed = False  # _cleanup_failed_ingest released the claim.
+                except Exception as e:
+                    self.logger.warning(
+                        f"cleanup after failure errored for {file_hash[:16]}: {e}"
+                    )
+
+            # 3. Backstop claim release (idempotent) for any path that still
+            #    owns the claim (e.g. an unexpected error before cleanup).
+            if claimed and file_hash:
+                try:
+                    self.metadata_repo.release_hash(file_hash)
+                except Exception as e:
+                    self.logger.warning(f"release_hash failed for {file_hash[:16]}: {e}")
+
+            # 4. In-process lock always released.
+            if lock is not None and file_hash:
+                _release_hash_lock(file_hash, lock)
+
+    def retry_from_blob(
+        self,
+        file_hash: str,
+        filename: str,
+        tags: Optional[List[str]] = None,
+        file_id: Optional[str] = None,
+    ) -> FileUploadOutcome:
+        """Retry ingestion using an existing blob (no client re-upload).
+
+        Used by /api/ingestion/files/{file_id}/retry. Looks up the blob by
+        either explicit name or "<hash>_<filename>", downloads, wraps in an
+        UploadFileAdapter-compatible shim, and re-runs the normal pipeline.
+
+        Returns a FileUploadOutcome the caller can record / serialize.
+        """
+        from io import BytesIO
+
+        class _BlobShim:
+            __slots__ = ("name", "_data")
+
+            def __init__(self, name: str, data: bytes):
+                self.name = name
+                self._data = data
+
+            def getvalue(self) -> bytes:
+                return self._data
+
+            def seek(self, _pos: int) -> None:
+                return None
+
+        blob_name = f"{file_hash}_{filename}"
+        try:
+            data = self.blob_repo.download(blob_name)
+        except Exception as e:
+            return FileUploadOutcome(
+                filename=filename,
+                file_id=file_id or str(uuid.uuid4()),
+                status=OutcomeStatus.FAILED,
+                reason_code=ReasonCode.BLOB_UPLOAD_FAILED,
+                reason_detail=f"Could not fetch original blob for retry: {e}",
+                file_hash=file_hash,
+                error_class=type(e).__name__,
+            )
+        if not data:
+            return FileUploadOutcome(
+                filename=filename,
+                file_id=file_id or str(uuid.uuid4()),
+                status=OutcomeStatus.FAILED,
+                reason_code=ReasonCode.BLOB_UPLOAD_FAILED,
+                reason_detail="Original blob is missing or empty; cannot retry.",
+                file_hash=file_hash,
+            )
+        shim = _BlobShim(filename, data)
+        return self._process_single_file(
+            shim, tags or [], 1, 1,
+            progress_callback=None, step_callback=None, file_id=file_id,
+        )
+
+    def _cleanup_failed_ingest(
+        self,
+        file_hash: str,
+        blob_name: Optional[str],
+        indexed_ids: Optional[List[str]],
+        delete_blob: bool = True,
+    ) -> None:
+        """Best-effort rollback of side-effects when ingestion fails.
+
+        Order: chunks (most expensive to leave) -> blob -> claim row.
+        Each step is independently wrapped so one failure does not block
+        the others. Never raises.
+
+        Args:
+            delete_blob: when False, the stored blob is PRESERVED so a
+                server-side retry-from-blob can re-run the pipeline without a
+                client re-upload. Chunks are still deleted (retry re-indexes
+                fresh, avoiding duplicate chunks) and the claim is still
+                released (so retry can re-claim the hash). Set False only for
+                retryable failures whose blob already landed.
+        """
+        # 1. Delete chunks from the search index (always — retry re-indexes
+        #    from scratch, so leftover chunks would duplicate).
+        if self.search_client:
+            try:
+                self._delete_chunks_from_index(file_hash)
+            except Exception as e:
+                self.logger.warning(
+                    f"cleanup: chunk deletion failed for {file_hash[:16]}: {e}"
+                )
+        elif indexed_ids:
+            for cid in indexed_ids:
+                try:
+                    self.vector_store.delete([cid])
+                except Exception:
+                    pass
+
+        # 2. Delete blob — unless we are intentionally keeping it for retry.
+        if delete_blob and blob_name:
+            try:
+                self.blob_repo.delete(blob_name)
+            except Exception as e:
+                self.logger.warning(
+                    f"cleanup: blob deletion failed for {blob_name}: {e}"
+                )
+
+        # 3. Release claim row (always — retry must be able to re-claim).
+        try:
+            self.metadata_repo.release_hash(file_hash)
+        except Exception as e:
+            self.logger.warning(
+                f"cleanup: release_hash failed for {file_hash[:16]}: {e}"
+            )
 
     def _quick_extract_client_name(self, documents: list) -> Optional[str]:
         """Single fast LLM call on first 2000 chars to get client name for anonymization."""
@@ -443,16 +848,57 @@ class IngestService(BaseService):
         except Exception as e:
             self.logger.error(f"Failed to generate summary for {file_hash}: {e}", exc_info=True)
 
+    def _load_full_document_text(self, file_hash: str, metadata_obj: FileMetadata) -> str:
+        """Download original blob and return full extracted text for entity extraction."""
+        try:
+            blob_name = metadata_obj.blob_name
+            if not blob_name:
+                meta_dict = self.metadata_repo.get_by_hash(file_hash)
+                blob_name = (meta_dict or {}).get('blob_name', '')
+            if not blob_name:
+                return ""
+            blob_data = self.blob_repo.download(blob_name)
+            if not blob_data:
+                return ""
+            suffix = os.path.splitext(metadata_obj.original_filename)[1] or f".{metadata_obj.file_type}"
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(blob_data)
+                tmp_path = tmp.name
+            try:
+                docs = self.file_processor.load_document(tmp_path, metadata_obj.file_type)
+                return " ".join([d.page_content for d in docs])
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        except Exception as e:
+            self.logger.warning(f"Blob download for entity extraction failed for {file_hash[:8]}: {e}")
+            return ""
+
     def _extract_and_save_entities(self, file_hash: str, version: str, metadata_obj: FileMetadata):
         self.logger.debug(f"Starting entity extraction for {file_hash}")
         try:
-            retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
-            if not retrieved_chunks:
-                self.logger.warning(f"Cannot extract entities: no chunks for {file_hash}.")
-                return
-
-            text_for_extraction = " ".join([chunk.page_content for chunk in retrieved_chunks])
             entity_limit = self._get_text_limit("entity_extraction_chars", 20000)
+
+            # Download full document from blob for deterministic coverage.
+            # Semantic search misses financial sections in large documents — they use
+            # different vocabulary and lose out to other documents at k=50.
+            full_text = self._load_full_document_text(file_hash, metadata_obj)
+
+            if full_text:
+                # First half: scope/client/project context (document beginning).
+                # Last half: financial terms, billing rates, payment appendices (document end).
+                half = entity_limit // 2
+                if len(full_text) > entity_limit:
+                    text_for_extraction = full_text[:half] + "\n\n[...]\n\n" + full_text[-half:]
+                else:
+                    text_for_extraction = full_text
+            else:
+                # Blob download failed — fall back to semantic search.
+                retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
+                if not retrieved_chunks:
+                    self.logger.warning(f"Cannot extract entities: no text available for {file_hash}.")
+                    return
+                text_for_extraction = " ".join([c.page_content for c in retrieved_chunks])[:entity_limit]
 
             entity_prompt = (
                 "From the following document content, extract key entities as a valid JSON object with these keys:\n"

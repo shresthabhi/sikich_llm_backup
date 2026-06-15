@@ -2,9 +2,10 @@ import { useState, useRef, type DragEvent } from "react";
 import Button from "@/components/ui/Button";
 import TagEditor from "./TagEditor";
 import { Spinner } from "@/components/ui/Badge";
+import ReasonChip from "./ReasonChip";
 import { useUploadStream } from "@/hooks/useDocuments";
 import { useFileStore } from "@/stores/fileStore";
-import type { UploadSessionState, UploadFileState } from "@/types/api";
+import type { UploadSessionState, UploadFileState, UploadFileStage } from "@/types/api";
 
 // ── UploadProgressPanel ─────────────────────────────────────────────────────
 
@@ -25,55 +26,88 @@ function StepPip({ state }: { state: "pending" | "active" | "done" }) {
 }
 
 function FileRow({ file }: { file: UploadFileState }) {
+  const [expanded, setExpanded] = useState(false);
   const isActive = file.stage === "active";
   const isDone = file.stage === "done";
   const isSkipped = file.stage === "skipped";
   const isFailed = file.stage === "failed";
   const isQueued = file.stage === "queued";
 
+  // A chip is meaningful once the file reaches a terminal state.
+  const showChip = isDone || isSkipped || isFailed;
+  const hasDetail = !!(file.reasonDetail || file.hint || file.duplicateOf);
+  const canExpand = showChip && hasDetail;
+
   return (
     <li className="py-1.5 border-b border-gray-100 last:border-0">
       <div className="flex items-center gap-2 text-sm">
-        {/* Status icon */}
-        <span className="w-4 flex-shrink-0 text-center">
-          {isDone && <span className="text-green-500">✓</span>}
+        <span className="w-4 flex-shrink-0 text-center" aria-hidden="true">
+          {isDone && <span className="text-green-600">✓</span>}
           {isActive && <Spinner className="h-3.5 w-3.5 text-blue-500" />}
           {isQueued && <span className="text-gray-300">○</span>}
-          {isSkipped && <span className="text-gray-400">–</span>}
-          {isFailed && <span className="text-red-500">✗</span>}
+          {isSkipped && <span className="text-amber-600">–</span>}
+          {isFailed && <span className="text-red-600">✗</span>}
         </span>
 
-        {/* Filename */}
         <span
           className={`flex-1 truncate ${
-            isDone
-              ? "text-gray-700"
+            isFailed
+              ? "text-red-700"
               : isActive
                 ? "text-blue-700 font-medium"
                 : isSkipped
-                  ? "text-gray-400"
-                  : isFailed
-                    ? "text-red-600"
-                    : "text-gray-400"
+                  ? "text-amber-800"
+                  : "text-gray-700"
           }`}
         >
           {file.name}
         </span>
 
-        {/* Right-side label */}
-        <span className="flex-shrink-0 text-xs text-gray-500">
-          {isDone && file.chunks !== undefined && `${file.chunks} chunks`}
-          {isQueued && "Queued"}
-          {isSkipped && <span className="text-gray-400">Duplicate</span>}
-          {isFailed && (
-            <span className="text-red-500 truncate max-w-[120px]" title={file.error}>
-              {file.error ? file.error.slice(0, 40) : "Failed"}
-            </span>
+        <span className="flex-shrink-0 flex items-center gap-2">
+          {isQueued && <span className="text-xs text-gray-400">Queued</span>}
+          {isDone && file.chunks !== undefined && (
+            <span className="text-xs text-gray-500">{file.chunks} chunks</span>
           )}
+          {showChip &&
+            (canExpand ? (
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                aria-expanded={expanded}
+                className="min-h-[28px] inline-flex items-center focus:outline-none focus:ring-2 focus:ring-blue-300 rounded-full"
+              >
+                <ReasonChip
+                  code={file.reasonCode}
+                  label={file.reasonLabel ?? file.reason ?? file.error}
+                  severity={file.severity}
+                />
+              </button>
+            ) : (
+              <ReasonChip
+                code={file.reasonCode}
+                label={file.reasonLabel ?? file.reason ?? file.error}
+                severity={file.severity}
+              />
+            ))}
         </span>
       </div>
 
-      {/* Step pills for active file */}
+      {/* Expandable reason detail */}
+      {expanded && canExpand && (
+        <div className="mt-1 ml-6 rounded-md bg-gray-50 border border-gray-200 px-3 py-2 text-xs text-gray-600 space-y-1">
+          {file.reasonDetail && <p>{file.reasonDetail}</p>}
+          {file.hint && <p className="text-gray-500">{file.hint}</p>}
+          {file.duplicateOf && (
+            <p className="text-gray-500">
+              Matches existing document:{" "}
+              <span className="font-medium text-gray-700">
+                {file.duplicateOf.filename || file.duplicateOf.fileHash.slice(0, 12)}
+              </span>
+            </p>
+          )}
+        </div>
+      )}
+
       {isActive && file.steps.length > 0 && (
         <div className="mt-1 ml-6 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-gray-500">
           {file.steps.map((s) => (
@@ -88,7 +122,6 @@ function FileRow({ file }: { file: UploadFileState }) {
         </div>
       )}
 
-      {/* Output preview for last done step in active file */}
       {isActive && file.steps.length > 0 && (() => {
         const lastDone = [...file.steps].reverse().find((s) => s.state === "done" && s.output);
         return lastDone ? (
@@ -111,9 +144,33 @@ function UploadProgressPanel({
   ).length;
   const progressPct = session.total > 0 ? Math.round((completed / session.total) * 100) : 0;
 
+  // Order rows by severity so failures surface first, then skips, then done,
+  // with still-active / queued rows kept in their original position at the
+  // bottom of their group. Stable within each bucket.
+  const rank = (s: UploadFileStage) =>
+    s === "failed" ? 0 : s === "skipped" ? 1 : s === "active" ? 2 : s === "done" ? 3 : 4;
+  const orderedFiles = session.done
+    ? [...session.files].sort((a, b) => rank(a.stage) - rank(b.stage))
+    : session.files;
+
+  const failed = session.failed;
+  const skipped = session.skipped;
+  const processed = session.processed;
+  const needsAttention = failed > 0;
+
+  // Banner tone: red ONLY when the batch is majority-failed; otherwise neutral
+  // with a colored badge. Avoids painting 1/100 failures fully red.
+  const majorityFailed = session.total > 0 && failed / session.total > 0.5;
+  const bannerTone = majorityFailed
+    ? "bg-red-50 border-red-100 text-red-800"
+    : needsAttention
+      ? "bg-amber-50 border-amber-100 text-amber-900"
+      : skipped > 0
+        ? "bg-slate-50 border-slate-100 text-slate-700"
+        : "bg-green-50 border-green-100 text-green-800";
+
   return (
     <div className="rounded-lg border bg-white overflow-hidden">
-      {/* Header */}
       <div className="px-4 py-3 bg-gray-50 border-b">
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-sm font-medium text-gray-800">
@@ -123,7 +180,6 @@ function UploadProgressPanel({
             {completed} / {session.total}
           </span>
         </div>
-        {/* Progress bar */}
         <div className="h-1.5 rounded-full bg-gray-200 overflow-hidden">
           <div
             className={`h-full rounded-full transition-all duration-300 ${session.done ? "bg-green-500" : "bg-blue-500"}`}
@@ -132,24 +188,39 @@ function UploadProgressPanel({
         </div>
       </div>
 
-      {/* File list */}
-      <ul className="max-h-64 overflow-y-auto px-4 divide-y divide-gray-100">
-        {session.files.map((f) => (
-          <FileRow key={f.name} file={f} />
+      {/* Attention sub-banner — only when something failed. */}
+      {session.done && needsAttention && (
+        <div className="px-4 py-2 bg-amber-50 border-b border-amber-100 text-xs text-amber-900 flex items-center gap-2">
+          <span aria-hidden="true">⚠</span>
+          <span>
+            {failed} file{failed !== 1 ? "s" : ""} need
+            {failed === 1 ? "s" : ""} attention — shown at the top.
+          </span>
+        </div>
+      )}
+
+      {/* File list — aria-live announces status changes to screen readers. */}
+      <ul
+        className="max-h-64 overflow-y-auto px-4 divide-y divide-gray-100"
+        aria-live="polite"
+        aria-relevant="additions text"
+      >
+        {orderedFiles.map((f) => (
+          <FileRow key={f.id} file={f} />
         ))}
       </ul>
 
-      {/* Summary banner + close */}
       {session.done && (
-        <div className="px-4 py-3 bg-green-50 border-t border-green-100 flex items-center justify-between">
-          <span className="text-sm text-green-700">
-            {session.processed > 0 && `${session.processed} ready`}
-            {session.skipped > 0 && ` · ${session.skipped} skipped`}
-            {session.failed > 0 && ` · ${session.failed} failed`}
+        <div className={`px-4 py-3 border-t flex items-center justify-between ${bannerTone}`}>
+          <span className="text-sm">
+            {processed > 0 && `${processed} indexed`}
+            {skipped > 0 && `${processed > 0 ? " · " : ""}${skipped} skipped`}
+            {failed > 0 && `${processed > 0 || skipped > 0 ? " · " : ""}${failed} failed`}
+            {processed === 0 && skipped === 0 && failed === 0 && "No files processed"}
           </span>
           <button
             onClick={onClose}
-            className="text-xs text-green-600 hover:text-green-800 font-medium"
+            className="min-h-[44px] px-3 inline-flex items-center text-xs font-medium underline-offset-2 hover:underline focus:outline-none focus:ring-2 focus:ring-blue-300 rounded"
           >
             Close
           </button>

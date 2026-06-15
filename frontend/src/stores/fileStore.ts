@@ -14,9 +14,15 @@ interface FileState {
   setUploadProgress: (v: FileState["uploadProgress"]) => void;
   toggleDevMode: () => void;
   setUploadSession: (s: UploadSessionState | null) => void;
+  /**
+   * Update one row by stable id. Falls back to `name` matching when no
+   * id-keyed row matches (back-compat with older event payloads that did
+   * not carry file_id).
+   */
   updateUploadFile: (
-    name: string,
+    id: string,
     updater: (f: UploadFileState) => UploadFileState,
+    fallbackName?: string,
   ) => void;
   setActiveJobId: (id: string | null) => void;
 }
@@ -48,15 +54,30 @@ export const useFileStore = create<FileState>((set) => ({
 
   setActiveJobId: (activeJobId) => set({ activeJobId }),
 
-  updateUploadFile: (name, updater) =>
+  updateUploadFile: (id, updater, fallbackName) =>
     set((s) => {
       if (!s.uploadSession) return s;
+
+      // Match by stable id first.
+      let matched = s.uploadSession.files.some((f) => f.id === id);
+      // Fall back to name when no id row exists AND the name maps to a
+      // single row (avoids collapsing two same-name uploads).
+      let matchByName = false;
+      if (!matched && fallbackName) {
+        const named = s.uploadSession.files.filter(
+          (f) => f.name === fallbackName,
+        );
+        if (named.length === 1) matchByName = true;
+      }
+
       return {
         uploadSession: {
           ...s.uploadSession,
-          files: s.uploadSession.files.map((f) =>
-            f.name === name ? updater(f) : f,
-          ),
+          files: s.uploadSession.files.map((f) => {
+            if (f.id === id) return updater(f);
+            if (matchByName && f.name === fallbackName) return updater(f);
+            return f;
+          }),
         },
       };
     }),

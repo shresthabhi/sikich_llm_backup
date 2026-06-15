@@ -1,6 +1,6 @@
 """Azure Blob Storage implementation of BlobRepository"""
 
-from typing import Optional
+from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 from azure.storage.blob import BlobServiceClient, generate_blob_sas, BlobSasPermissions, ContentSettings
 from .base_repository import BlobRepository
@@ -144,6 +144,29 @@ class AzureBlobRepository(BlobRepository):
             blob=blob_name
         )
         return blob_client.exists()
+
+    def list_blobs_with_metadata(self) -> List[Dict[str, Any]]:
+        """
+        List every blob in the container with name, last_modified, size.
+
+        Used by the admin orphan-blob sweep. Returns an empty list on any
+        underlying SDK failure rather than raising, so the sweep can
+        report partial progress and the caller can retry.
+        """
+        try:
+            container_client = self.blob_service.get_container_client(
+                self.container_name
+            )
+            out: List[Dict[str, Any]] = []
+            for blob in container_client.list_blobs():
+                out.append({
+                    "name": blob.name,
+                    "last_modified": blob.last_modified,
+                    "size": int(getattr(blob, "size", 0) or 0),
+                })
+            return out
+        except Exception:
+            return []
 
     def _get_account_credentials(self) -> tuple[Optional[str], Optional[str]]:
         """

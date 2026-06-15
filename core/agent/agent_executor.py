@@ -25,6 +25,110 @@ from ..utils.logger import setup_logger
 # Redaction Helpers (used in anonymized mode — zero LLM calls)
 # =============================================================================
 
+CITATION_INDEX_PATTERN = re.compile(r"\[([0-9][0-9,\s\-;]*)\]")
+# Bracket bodies for the [filename] / [filename, filename2] form. Outer regex
+# captures the body so we can split on commas/semicolons. Filenames typically
+# contain dots/underscores/hyphens — we allow anything except brackets.
+FILENAME_BRACKET_PATTERN = re.compile(r"\[([^\[\]\n]+)\]")
+
+
+def _expand_index_body(body: str) -> set:
+    """Same expansion logic as QueryService._expand_citation_body — duplicated to
+    avoid importing the service layer from the agent layer."""
+    if not body:
+        return set()
+    out: set = set()
+    for raw in re.split(r"[,;]", body):
+        token = raw.strip()
+        if not token:
+            continue
+        if "-" in token:
+            try:
+                a_str, b_str = token.split("-", 1)
+                a, b = int(a_str.strip()), int(b_str.strip())
+                if a <= b:
+                    out.update(range(a, b + 1))
+                else:
+                    out.add(a)
+                    out.add(b)
+            except ValueError:
+                continue
+        else:
+            try:
+                out.add(int(token))
+            except ValueError:
+                continue
+    return out
+
+
+def _normalize_citations(
+    answer: str, unique_sources: list[dict]
+) -> tuple[str, list[int]]:
+    """Replace [filename] markers with [N] markers aligned to source_index, then
+    return the sorted list of 1-based indices the LLM actually cited.
+
+    Accepted citation forms in the LLM output:
+      [acme.pdf]                    single filename
+      [acme.pdf, finance.pdf]       comma list of filenames
+      [acme.pdf][finance.pdf]       repeated brackets
+      [1]   [1, 2]   [1-3]          numeric forms (passed through)
+
+    Strategy:
+      1. Build filename -> source_index map from unique_sources.
+      2. For each [body] match: if body splits into known filenames, rewrite to
+         [i,j] using their indices. If body is numeric, leave it alone. Unknown
+         filenames are left in place so we never invent a number.
+      3. Re-parse the normalized answer for numeric indices to derive cited_indices.
+    """
+    if not answer or not unique_sources:
+        return answer, []
+
+    filename_to_idx: dict[str, int] = {}
+    for src in unique_sources:
+        fname = (src.get("filename") or "").strip()
+        idx = src.get("source_index")
+        if fname and isinstance(idx, int) and idx > 0 and fname not in filename_to_idx:
+            filename_to_idx[fname] = idx
+
+    def _replace(match: re.Match) -> str:
+        body = match.group(1)
+        # Pass numeric bodies through unchanged — they'll be picked up by the
+        # numeric parser below. (Lets the LLM mix styles in one answer.)
+        if re.fullmatch(r"[0-9][0-9,\s\-;]*", body):
+            return match.group(0)
+        # Try to interpret as one-or-more comma/semicolon-separated filenames.
+        parts = [p.strip() for p in re.split(r"[,;]", body)]
+        indices: list[int] = []
+        for part in parts:
+            if not part:
+                continue
+            if part in filename_to_idx:
+                indices.append(filename_to_idx[part])
+            else:
+                # Unknown token in this body — bail and leave the original bracket
+                # untouched so it doesn't masquerade as a real citation.
+                return match.group(0)
+        if not indices:
+            return match.group(0)
+        # Dedupe while preserving order
+        seen: set = set()
+        ordered: list[int] = []
+        for i in indices:
+            if i not in seen:
+                seen.add(i)
+                ordered.append(i)
+        return "[" + ",".join(str(i) for i in ordered) + "]"
+
+    answer = FILENAME_BRACKET_PATTERN.sub(_replace, answer)
+
+    max_idx = len(unique_sources)
+    found: set = set()
+    for body in CITATION_INDEX_PATTERN.findall(answer):
+        found |= _expand_index_body(body)
+    cited = sorted(i for i in found if 1 <= i <= max_idx)
+    return answer, cited
+
+
 def _build_redaction_map(approved_names: list[dict]) -> dict[str, str]:
     """Map real_name → consistent placeholder (Client A, Person B…).
 
@@ -374,7 +478,7 @@ class RAGAgent:
         return "end"
 
     def invoke(self, query: str, chat_history: List[Dict[str, Any]] = None,
-               anonymized_only: bool = False) -> tuple[str, List[Dict[str, Any]]]:
+               anonymized_only: bool = False) -> tuple[str, List[Dict[str, Any]], List[int]]:
         """
         Execute the agent with a user query and conversation context.
 
@@ -384,7 +488,10 @@ class RAGAgent:
                          [{"role": "user"|"assistant", "content": "..."}]
 
         Returns:
-            Tuple of (answer, sources)
+            Tuple of (answer, sources, cited_indices)
+            - answer: final answer text with [N] citation markers (in normal mode)
+            - sources: deduped source list, each with 1-based source_index
+            - cited_indices: subset of source_index values the LLM cited inline
         """
         self.logger.info(f"Agent invoked with query: {query[:100]}...")
 
@@ -483,23 +590,26 @@ class RAGAgent:
             final_state = graph.invoke(initial_state)
         except Exception as e:
             self.logger.error(f"Agent execution failed: {str(e)}", exc_info=True)
-            return f"I encountered an error while processing your request: {str(e)}", []
+            return f"I encountered an error while processing your request: {str(e)}", [], []
         finally:
             set_anonymized_mode(False, invocation_id=inv_id)
             # Always restore defaults so the next invocation starts clean
             self._current_llm_with_tools = self.llm_with_tools
             self._current_prompt = AGENT_SYSTEM_PROMPT
 
-        # Extract the final response and sources; post-process redaction
-        answer, sources = self._extract_response(
+        # Extract the final response, sources, and cited indices; post-process redaction
+        answer, sources, cited_indices = self._extract_response(
             final_state,
             anonymized_only=anonymized_only,
             redaction_map=redaction_map,
         )
 
-        self.logger.info(f"Agent completed. Response length: {len(answer)}, Sources: {len(sources)}")
+        self.logger.info(
+            f"Agent completed. Response length: {len(answer)}, "
+            f"Sources: {len(sources)}, Cited: {len(cited_indices)}"
+        )
 
-        return answer, sources
+        return answer, sources, cited_indices
 
     def invoke_with_steps(
         self, query: str, chat_history: List[Dict[str, Any]] = None, trace_level: str = "full",
@@ -570,7 +680,12 @@ class RAGAgent:
         # Set up Queue + callback handler
         q: Queue = Queue()
         handler = AgentStreamHandler(q, trace_level)
-        result_holder: dict = {"answer": None, "sources": None, "error": None}
+        result_holder: dict = {
+            "answer": None,
+            "sources": None,
+            "cited_indices": None,
+            "error": None,
+        }
 
         # Build redaction map BEFORE the LLM runs (zero extra LLM calls)
         redaction_map: dict[str, str] = {}
@@ -622,13 +737,14 @@ class RAGAgent:
                 final_state = _graph.invoke(
                     initial_state, config={"callbacks": [handler]}
                 )
-                answer, sources = self._extract_response(
+                answer, sources, cited_indices = self._extract_response(
                     final_state,
                     anonymized_only=anonymized_only,
                     redaction_map=redaction_map,
                 )
                 result_holder["answer"] = answer
                 result_holder["sources"] = sources
+                result_holder["cited_indices"] = cited_indices
             except Exception as e:
                 result_holder["error"] = e
             finally:
@@ -674,10 +790,16 @@ class RAGAgent:
         # Always yield sources at the end
         yield ("sources", result_holder.get("sources") or [])
 
-        # In anonymized mode: send a patch event with the guaranteed-clean answer.
-        # Frontend replaces the streamed text with this redacted version.
-        if anonymized_only and result_holder.get("answer"):
-            yield ("answer_patch", result_holder["answer"])
+        # Always yield the final answer text so the frontend can swap streamed
+        # tokens (which contain raw [filename] markers) for the normalized
+        # [N]-marker version produced by _extract_response → _normalize_citations.
+        # In anonymized mode this also carries the redacted text.
+        final_answer = result_holder.get("answer")
+        if final_answer:
+            yield ("answer_patch", final_answer)
+
+        # Emit cited indices (subset of source_index values referenced in [N] markers).
+        yield ("cited_indices", result_holder.get("cited_indices") or [])
 
         self.logger.info("Agent invoke_with_steps completed")
 
@@ -686,7 +808,7 @@ class RAGAgent:
         final_state: Dict[str, Any],
         anonymized_only: bool = False,
         redaction_map: dict | None = None,
-    ) -> tuple[str, List[Dict[str, Any]]]:
+    ) -> tuple[str, List[Dict[str, Any]], List[int]]:
         """Extract the final response and sources from the agent state.
 
         When anonymized_only=True, applies deterministic regex redaction to the
@@ -724,43 +846,81 @@ class RAGAgent:
                         except json.JSONDecodeError:
                             continue
 
-                    # Extract sources from various tool results
+                    # Extract sources from every tool result we recognise.
+                    # ANY tool that returns a file_hash + filename should register
+                    # the chunk so the LLM can cite it. Otherwise, when the agent
+                    # answers from list_files / get_file_info / get_precomputed_summary
+                    # there are no sources for the citation post-processor to map.
                     if isinstance(result, dict):
-                        # From search_documents
-                        if 'results' in result:
+                        # 1) Search-style results: results: [{file_hash, filename, page, content}]
+                        if 'results' in result and isinstance(result['results'], list):
                             for r in result['results']:
                                 if r.get('filename') and r.get('file_hash'):
+                                    snippet_src = r.get('content', r.get('snippet', '')) or ''
                                     sources.append({
                                         'filename': r.get('filename', 'Unknown'),
                                         'page': r.get('page', 'N/A'),
-                                        'snippet': r.get('content', '')[:200] + '...' if len(r.get('content', '')) > 200 else r.get('content', ''),
+                                        'snippet': snippet_src[:200] + ('...' if len(snippet_src) > 200 else ''),
                                         'file_hash': r.get('file_hash', ''),
                                         'view_url': r.get('view_url')
                                     })
 
-                        # From compare_documents
-                        if 'sources' in result:
+                        # 2) compare_documents-style: sources: [{...}]
+                        if 'sources' in result and isinstance(result['sources'], list):
                             for s in result['sources']:
-                                sources.append({
-                                    'filename': s.get('filename', 'Unknown'),
-                                    'page': s.get('page', 'N/A'),
-                                    'snippet': s.get('snippet', ''),
-                                    'file_hash': s.get('file_hash', ''),
-                                    'view_url': s.get('view_url')
-                                })
+                                if s.get('filename') and s.get('file_hash'):
+                                    sources.append({
+                                        'filename': s.get('filename', 'Unknown'),
+                                        'page': s.get('page', 'N/A'),
+                                        'snippet': s.get('snippet', ''),
+                                        'file_hash': s.get('file_hash', ''),
+                                        'view_url': s.get('view_url')
+                                    })
 
-                        # From summarize_document or get_file_info
-                        if 'view_url' in result and 'filename' in result:
-                            # Check if this source is already added
-                            existing = [s for s in sources if s.get('file_hash') == result.get('file_hash')]
-                            if not existing:
-                                sources.append({
-                                    'filename': result.get('filename', 'Unknown'),
-                                    'page': 'N/A',
-                                    'snippet': result.get('summary', '')[:200] if result.get('summary') else '',
-                                    'file_hash': result.get('file_hash', ''),
-                                    'view_url': result.get('view_url')
-                                })
+                        # 3) list_files: files: [{file_hash, original_filename / filename, ...}]
+                        if 'files' in result and isinstance(result['files'], list):
+                            for f in result['files']:
+                                fname = f.get('filename') or f.get('original_filename')
+                                fhash = f.get('file_hash')
+                                if fname and fhash:
+                                    sources.append({
+                                        'filename': fname,
+                                        'page': 'N/A',
+                                        'snippet': (f.get('short_summary') or '')[:200],
+                                        'file_hash': fhash,
+                                        'view_url': f.get('view_url')
+                                    })
+
+                        # 4) summarize_document / get_file_info / get_precomputed_summary:
+                        #    flat dict with file_hash + filename at the top level.
+                        if result.get('filename') and result.get('file_hash'):
+                            snippet_src = (
+                                result.get('summary')
+                                or result.get('short_summary')
+                                or result.get('long_summary')
+                                or ''
+                            )
+                            sources.append({
+                                'filename': result.get('filename', 'Unknown'),
+                                'page': result.get('page', 'N/A'),
+                                'snippet': str(snippet_src)[:200],
+                                'file_hash': result.get('file_hash', ''),
+                                'view_url': result.get('view_url')
+                            })
+
+                        # From get_client_overview or find_similar_projects
+                        if 'documents' in result and isinstance(result['documents'], list):
+                            for d in result['documents']:
+                                if isinstance(d, dict) and d.get('filename') and d.get('file_hash'):
+                                    existing = [s for s in sources if s.get('file_hash') == d.get('file_hash')]
+                                    if not existing:
+                                        sources.append({
+                                            'filename': d.get('filename', 'Unknown'),
+                                            'page': 'N/A',
+                                            'snippet': '',
+                                            'file_hash': d.get('file_hash', ''),
+                                            'view_url': d.get('view_url')
+                                        })
 
                 except Exception as e:
                     self.logger.warning(f"Error extracting sources from tool message: {e}")
@@ -813,7 +973,18 @@ class RAGAgent:
                     # Never expose view URLs in anonymized mode (blob name could leak)
                     s.pop("view_url", None)
 
-        return answer, unique_sources
+        # Assign 1-based source_index aligned with the dedup order so that the
+        # citation post-processing can map [filename] -> [N] consistently.
+        for i, s in enumerate(unique_sources, start=1):
+            s["source_index"] = i
+
+        if anonymized_only:
+            # Citations are suppressed entirely in anonymized mode
+            cited_indices: list[int] = []
+        else:
+            answer, cited_indices = _normalize_citations(answer, unique_sources)
+
+        return answer, unique_sources, cited_indices
 
     def stream(self, query: str):
         """

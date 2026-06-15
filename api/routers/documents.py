@@ -2,8 +2,9 @@
 
 import json
 import threading
+import uuid as _uuid
 from queue import Empty, Queue
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
@@ -18,6 +19,12 @@ from api.schemas.documents import (
     UploadResult,
 )
 from api.schemas.responses import APIResponse
+from core.models.upload_result import (
+    FileUploadOutcome,
+    ReasonCode,
+    Status as OutcomeStatus,
+    classify_exception,
+)
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -71,37 +78,57 @@ async def upload_documents(
 async def upload_documents_stream(
     files: List[UploadFile] = File(...),
     tags: Optional[str] = Form(None),
+    file_ids: Optional[str] = Form(None),
 ):
-    """Streaming upload endpoint — returns SSE events (text/event-stream).
+    """Streaming upload endpoint - returns SSE events (text/event-stream).
 
     Emits per-file, per-step progress events as each file is processed.
     The stream terminates with ``data: [DONE]``.
+
+    file_ids: optional comma-separated list of client-generated UUIDs
+    aligned 1:1 with ``files``. Lets the frontend keep distinct rows for
+    two uploads sharing the same filename. Missing entries get
+    server-generated UUIDs.
     """
     orch = get_orchestrator()
     tags_list: List[str] = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
 
-    # Read all file bytes upfront (async, fast) before entering the sync generator
+    id_list: List[str] = []
+    if file_ids:
+        id_list = [fid.strip() for fid in file_ids.split(",")]
+
     file_adapters: List[UploadFileAdapter] = []
-    for f in files:
+    resolved_ids: List[str] = []
+    for idx, f in enumerate(files):
         content = await f.read()
         file_adapters.append(UploadFileAdapter(f.filename or "unnamed", content))
+        client_id = id_list[idx] if idx < len(id_list) and id_list[idx] else None
+        resolved_ids.append(client_id or str(_uuid.uuid4()))
 
     job_svc = getattr(orch, "job_history_service", None)
+    ingest_jobs = getattr(orch, "ingest_jobs", None)
 
     def event_generator():
         q: Queue = Queue()
         SENTINEL = object()
 
+        name_to_id: Dict[str, str] = {}
+
         def step_callback(name: str, step: str, state: str, message: str) -> None:
             event_type = "step_start" if state == "start" else "step_done"
-            q.put({"type": event_type, "name": name, "step": step,
-                   "label": message, "output": message})
+            q.put({
+                "type": event_type,
+                "name": name,
+                "file_id": name_to_id.get(name, ""),
+                "step": step,
+                "label": message,
+                "output": message,
+            })
 
         def processing_thread() -> None:
             total = len(file_adapters)
             counts = {"processed": 0, "skipped": 0, "failed": 0}
 
-            # Create persistent job record
             job_id = None
             if job_svc:
                 try:
@@ -111,10 +138,42 @@ async def upload_documents_stream(
                 except Exception:
                     pass
 
-            q.put({"type": "start", "total": total, "job_id": job_id})
+            ingest_job_id = None
+            if ingest_jobs:
+                try:
+                    ingest_job_id = ingest_jobs.create_job(
+                        files=[
+                            {
+                                "file_id": resolved_ids[i],
+                                "filename": a.name,
+                                "size": len(a.getvalue()),
+                            }
+                            for i, a in enumerate(file_adapters)
+                        ],
+                        tags=tags_list,
+                    )
+                except Exception:
+                    pass
+
+            q.put({
+                "type": "start",
+                "total": total,
+                "job_id": job_id,
+                "ingest_job_id": ingest_job_id,
+                "files": [
+                    {"file_id": resolved_ids[i], "name": a.name}
+                    for i, a in enumerate(file_adapters)
+                ],
+            })
 
             for i, adapter in enumerate(file_adapters, 1):
-                q.put({"type": "file_start", "index": i, "total": total, "name": adapter.name})
+                fid = resolved_ids[i - 1]
+                name_to_id[adapter.name] = fid
+                q.put({
+                    "type": "file_start",
+                    "index": i, "total": total,
+                    "name": adapter.name, "file_id": fid,
+                })
 
                 if job_svc and job_id:
                     try:
@@ -125,27 +184,36 @@ async def upload_documents_stream(
                         pass
 
                 try:
-                    result = orch.ingest_service._process_single_file(
+                    outcome = orch.ingest_service._process_single_file(
                         adapter, tags_list, i, total,
                         progress_callback=None,
                         step_callback=step_callback,
+                        file_id=fid,
                     )
                 except Exception as exc:
-                    result = {"status": "failed", "message": str(exc)}
+                    outcome = FileUploadOutcome(
+                        filename=adapter.name,
+                        file_id=fid,
+                        status=OutcomeStatus.FAILED,
+                        reason_code=classify_exception(exc),
+                        reason_detail=str(exc),
+                        error_class=type(exc).__name__,
+                    )
 
-                status = result.get("status", "failed")
-                if status == "processed":
+                if outcome.status == OutcomeStatus.PROCESSED:
                     counts["processed"] += 1
-                    q.put({"type": "file_done", "name": adapter.name,
-                           "status": "processed", "chunks": result.get("chunks", 0)})
-                elif status == "duplicate":
+                elif outcome.status == OutcomeStatus.SKIPPED:
                     counts["skipped"] += 1
-                    q.put({"type": "file_done", "name": adapter.name,
-                           "status": "skipped", "reason": "Duplicate"})
                 else:
                     counts["failed"] += 1
-                    q.put({"type": "file_done", "name": adapter.name,
-                           "status": "failed", "error": result.get("message", "Unknown error")})
+
+                q.put(outcome.as_event_payload())
+
+                if ingest_jobs and ingest_job_id:
+                    try:
+                        ingest_jobs.record_file_outcome(ingest_job_id, outcome.as_dict())
+                    except Exception:
+                        pass
 
                 if job_svc and job_id:
                     try:
@@ -158,14 +226,24 @@ async def upload_documents_stream(
                     except Exception:
                         pass
 
-            # Complete the job record
             if job_svc and job_id:
                 try:
                     job_svc.complete_job("upload", job_id, result_summary=counts)
                 except Exception:
                     pass
 
-            q.put({"type": "summary", "job_id": job_id, **counts})
+            if ingest_jobs and ingest_job_id:
+                try:
+                    ingest_jobs.complete_job(ingest_job_id, counts)
+                except Exception:
+                    pass
+
+            q.put({
+                "type": "summary",
+                "job_id": job_id,
+                "ingest_job_id": ingest_job_id,
+                **counts,
+            })
             q.put(SENTINEL)
 
         thread = threading.Thread(target=processing_thread, daemon=True)
@@ -352,13 +430,17 @@ def get_document(file_hash: str):
 
 @router.delete("/{file_hash}", response_model=APIResponse)
 def delete_document(file_hash: str):
-    """Delete a document by hash (removes blob, vector chunks, metadata)."""
+    """Delete a document by hash (removes blob, vector chunks, metadata).
+
+    Returns the full scrub-info dict so the UI can surface scrubbed orphan
+    counts and any per-step warnings to the user.
+    """
     orch = get_orchestrator()
     try:
-        orch.delete_file(file_hash)
+        result = orch.delete_file(file_hash)
     except ValueError:
         raise HTTPException(status_code=404, detail="Document not found")
-    return APIResponse.ok({"deleted": True})
+    return APIResponse.ok(result)
 
 
 # ---- PATCH /api/documents/{file_hash}/tags -----------------------------

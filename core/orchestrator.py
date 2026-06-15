@@ -192,6 +192,18 @@ class EnhancedAzureRAGOrchestrator:
             ingest_service=self.ingest_service
         )
 
+        # Persistent ingest-job log (queryable history + retry).
+        # Best-effort: missing connection string degrades to None so the
+        # rest of the system still boots.
+        try:
+            from .repositories.ingest_jobs_repository import IngestJobsRepository
+            self.ingest_jobs = IngestJobsRepository(
+                connection_string=self.settings.azure_storage_connection_string,
+            )
+        except Exception as e:
+            print(f"WARN: IngestJobsRepository not initialised: {e}")
+            self.ingest_jobs = None
+
         try:
             from .document_generation.template_manager import TemplateManager
             from .document_generation.document_generator import DocumentGenerator
@@ -403,32 +415,25 @@ class EnhancedAzureRAGOrchestrator:
         """
         return self.ingest_service.ingest_and_index(uploaded_files, tags, progress_callback)
 
-    def ask(self, query: str) -> Tuple[str, List[Dict]]:
+    def ask(self, query: str) -> Tuple[str, List[Dict], List[int]]:
         """
-        Query the RAG system and return answer with sources.
+        Query the RAG system and return answer with sources + inline citation indices.
 
         Delegates to QueryService.
 
-        Args:
-            query: User's question
-
         Returns:
-            Tuple of (answer, sources)
+            Tuple of (answer, sources, cited_indices)
         """
         return self.query_service.ask(query)
 
-    def ask_agent(self, query: str, chat_history: List[Dict] = None) -> Tuple[str, List[Dict]]:
+    def ask_agent(self, query: str, chat_history: List[Dict] = None) -> Tuple[str, List[Dict], List[int]]:
         """
         Query the RAG system using the agentic approach with multi-step reasoning.
 
         Delegates to QueryService.
 
-        Args:
-            query: User's question
-            chat_history: Optional list of previous messages for context
-
         Returns:
-            Tuple of (answer, sources)
+            Tuple of (answer, sources, cited_indices)
         """
         return self.query_service.ask_agent(query, chat_history)
 
@@ -463,19 +468,25 @@ class EnhancedAzureRAGOrchestrator:
         """
         return self.query_service.get_document_view_url(file_hash, page, expiry_hours)
 
-    def delete_file(self, file_hash: str) -> bool:
+    def delete_file(self, file_hash: str) -> Dict[str, Any]:
         """
         Delete file from all storage locations.
 
         Delegates to FileService.
 
-        Args:
-            file_hash: SHA-256 hash of the file to delete
-
         Returns:
-            True if successful
+            Dict with keys: deleted, filename, rows_removed,
+            scrubbed_orphans, chunks_removed, blob_removed, warnings.
         """
         return self.file_service.delete_file(file_hash)
+
+    def scan_orphans(self) -> Dict[str, Any]:
+        """List orphan / stale-claim rows in metadata storage."""
+        return self.file_service.scan_orphans()
+
+    def scrub_orphans(self) -> Dict[str, Any]:
+        """Remove orphan / stale-claim rows in metadata storage."""
+        return self.file_service.scrub_orphans()
 
     def list_files(self, tags: Optional[List[str]] = None) -> List[Dict]:
         """

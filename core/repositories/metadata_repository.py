@@ -147,3 +147,32 @@ class AzureTableMetadataRepository(MetadataRepository):
 
     def update_metadata(self, file_hash: str, updates: Dict[str, Any]) -> bool:
         return self.manager.update_metadata(file_hash, updates)
+
+    # ------------------------------------------------------------------
+    # Claim lifecycle pass-through (used by IngestService for race-free
+    # ingestion). See metadata_manager.CLAIM_ROW_KEY for the convention.
+    # ------------------------------------------------------------------
+
+    def claim_hash(self, file_hash: str, filename: str) -> bool:
+        return self.manager.claim_hash(file_hash, filename)
+
+    def finalize_hash(self, file_hash: str, metadata) -> None:
+        self.manager.finalize_hash(file_hash, metadata)
+
+    def release_hash(self, file_hash: str) -> bool:
+        return self.manager.release_hash(file_hash)
+
+    def has_claim(self, file_hash: str) -> bool:
+        return self.manager.has_claim(file_hash)
+
+    def list_orphans_for_hash(self, file_hash: str) -> List[Dict[str, Any]]:
+        return self.manager.list_orphans_for_hash(file_hash)
+
+    def delete_by_partition_and_row(self, partition_key: str, row_key: str) -> bool:
+        return self.manager.delete_by_partition_and_row(partition_key, row_key)
+
+    def find_stale_claims(self, ttl_seconds: int = 1800) -> List[Dict[str, Any]]:
+        return self.manager.find_stale_claims(ttl_seconds=ttl_seconds)
+
+    def find_duplicate_hash_rows(self) -> List[Dict[str, Any]]:
+        return self.manager.find_duplicate_hash_rows()
