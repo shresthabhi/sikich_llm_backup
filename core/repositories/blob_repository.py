@@ -1,6 +1,6 @@
 """Azure Blob Storage implementation of BlobRepository"""
 
-from typing import Optional
+from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 from azure.storage.blob import BlobServiceClient, generate_blob_sas, BlobSasPermissions, ContentSettings
 from .base_repository import BlobRepository
