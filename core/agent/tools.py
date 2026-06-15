@@ -1236,6 +1236,40 @@ def run_graph_query(gremlin_query: str) -> Dict[str, Any]:
 # C1: Graph-Powered Navigation Tools
 # =============================================================================
 
+def _extract_graph_value(value, default=''):
+    """Unwrap a Cosmos DB Gremlin valueMap(true) property value.
+
+    valueMap(true) returns vertex properties as single-element lists
+    (e.g. {'filename': ['doc.docx']}), while 'id' may come back as either
+    a plain value or a single-element list depending on the driver version.
+    """
+    if isinstance(value, list):
+        return value[0] if value else default
+    return value if value is not None else default
+
+
+def _attach_document_view_urls(documents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Flatten id/filename and attach view_url for Document vertices.
+
+    Mutates and returns *documents* (serialised valueMap(true) results) so
+    downstream consumers (LLM response + _extract_response source cards)
+    see flat file_hash/filename/view_url fields, matching the shape
+    search_documents produces.
+    """
+    orchestrator = get_orchestrator()
+    anonymized_only = _is_anonymized_mode()
+
+    for doc in documents:
+        file_hash = _extract_graph_value(doc.get('id'))
+        doc['file_hash'] = file_hash
+        doc['filename'] = _extract_graph_value(doc.get('filename'))
+        doc['view_url'] = None
+        if file_hash and not anonymized_only:
+            doc['view_url'] = orchestrator.get_document_view_url(file_hash)
+
+    return documents
+
+
 @tool(args_schema=ClientOverviewInput)
 def get_client_overview(client_name: str) -> Dict[str, Any]:
     """Get all documents, projects, and technologies for a client via the knowledge graph.
@@ -1272,7 +1306,7 @@ def get_client_overview(client_name: str) -> Dict[str, Any]:
         return {
             "client_name": client_name,
             "client_id": client_id,
-            "documents": serialise(documents),
+            "documents": _attach_document_view_urls(serialise(documents)),
             "document_count": len(documents),
             "projects": serialise(projects),
             "project_count": len(projects),
@@ -1322,7 +1356,7 @@ def find_similar_projects(technology: str) -> Dict[str, Any]:
         return {
             "technology": technology,
             "technology_id": tech_id,
-            "documents": doc_with_clients,
+            "documents": _attach_document_view_urls(doc_with_clients),
             "document_count": len(doc_with_clients),
         }
     except Exception as e:
