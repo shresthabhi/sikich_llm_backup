@@ -584,6 +584,20 @@ class RAGAgent:
                                     'view_url': result.get('view_url')
                                 })
 
+                        # From get_client_overview or find_similar_projects
+                        if 'documents' in result and isinstance(result['documents'], list):
+                            for d in result['documents']:
+                                if isinstance(d, dict) and d.get('filename') and d.get('file_hash'):
+                                    existing = [s for s in sources if s.get('file_hash') == d.get('file_hash')]
+                                    if not existing:
+                                        sources.append({
+                                            'filename': d.get('filename', 'Unknown'),
+                                            'page': 'N/A',
+                                            'snippet': '',
+                                            'file_hash': d.get('file_hash', ''),
+                                            'view_url': d.get('view_url')
+                                        })
+
                 except Exception as e:
                     self.logger.warning(f"Error extracting sources from tool message: {e}")
                     continue

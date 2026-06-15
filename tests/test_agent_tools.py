@@ -313,9 +313,9 @@ def test_list_templates(mock_orchestrator):
         }
     ]
     mock_orchestrator.template_manager = MagicMock()
-            mock_orchestrator.template_manager.list_templates.return_value = mock_templates
-    
-            result = list_templates.func()
+    mock_orchestrator.template_manager.list_templates.return_value = mock_templates
+
+    result = list_templates.func()
     assert result['count'] == 1
     assert result['templates'] == mock_templates
 
@@ -485,3 +485,52 @@ def test_pydantic_schemas_have_descriptions():
 
     # Check field constraints
     assert SearchDocsInput.__fields__['k'].default == 3
+
+
+def test_get_client_overview_attaches_view_url(mock_orchestrator):
+    """Test get_client_overview attaches file_hash/filename/view_url to each document"""
+    from core.agent.tools import get_client_overview, set_orchestrator
+
+    set_orchestrator(mock_orchestrator)
+
+    mock_graph = MagicMock()
+    mock_graph.run_gremlin_query.side_effect = [
+        [{'id': 'doc_hash_1', 'label': 'Document', 'filename': ['Client 83 Training.docx'], 'file_type': ['docx']}],
+        [],  # projects
+        [],  # technologies
+    ]
+    mock_orchestrator.graph_repo = mock_graph
+    mock_orchestrator.get_document_view_url.return_value = "https://test.blob.core.windows.net/test.pdf"
+
+    result = get_client_overview.func("Client 83")
+
+    assert result['document_count'] == 1
+    doc = result['documents'][0]
+    assert doc['file_hash'] == 'doc_hash_1'
+    assert doc['filename'] == 'Client 83 Training.docx'
+    assert doc['view_url'] == "https://test.blob.core.windows.net/test.pdf"
+    mock_orchestrator.get_document_view_url.assert_called_with('doc_hash_1')
+
+
+def test_find_similar_projects_attaches_view_url(mock_orchestrator):
+    """Test find_similar_projects attaches file_hash/filename/view_url to each document"""
+    from core.agent.tools import find_similar_projects, set_orchestrator
+
+    set_orchestrator(mock_orchestrator)
+
+    mock_graph = MagicMock()
+    mock_graph.run_gremlin_query.side_effect = [
+        [{'id': 'doc_hash_2', 'label': 'Document', 'filename': ['Project Plan.docx']}],  # documents using tech
+        [],  # clients for doc_hash_2
+    ]
+    mock_orchestrator.graph_repo = mock_graph
+    mock_orchestrator.get_document_view_url.return_value = "https://test.blob.core.windows.net/plan.pdf"
+
+    result = find_similar_projects.func("Salesforce")
+
+    assert result['document_count'] == 1
+    doc = result['documents'][0]
+    assert doc['file_hash'] == 'doc_hash_2'
+    assert doc['filename'] == 'Project Plan.docx'
+    assert doc['view_url'] == "https://test.blob.core.windows.net/plan.pdf"
+    mock_orchestrator.get_document_view_url.assert_called_with('doc_hash_2')
