@@ -1,0 +1,25 @@
+STATEMENT OF WORK (SOW)
+DATA MIGRATION & POWER BI ANALYTICS
+
+This Statement of Work ("SOW") is entered into by and between Sikich LLP ("Sikich") and Aether Logistics Inc. ("Client").
+
+1. PROJECT OVERVIEW
+Aether Logistics Inc. intends to migrate historical shipping and operational data from a legacy database system to a modern Azure SQL Database and develop reporting dashboards in Power BI. Sikich will provide database engineering and business intelligence services.
+
+2. SCOPE OF SERVICES
+Sikich will perform the following activities for Aether Logistics Inc.:
+- Assess legacy data models and design target Azure SQL schema.
+- Develop, test, and execute data migration scripts.
+- Clean and de-duplicate historical client records during extraction.
+- Design and build three (3) Power BI dashboards (Shipping Volume, Revenue Trends, Operational Efficiency).
+- Conduct a validation workshop with Aether Logistics Inc. data stakeholders.
+
+3. TIMELINE & DELIVERABLES
+The project is scheduled to begin on October 15, 2026, with an estimated duration of four (4) weeks.
+Key Milestones:
+- Phase 1: Schema Design & Mapping (Week 1)
+- Phase 2: Migration Execution & Validation (Weeks 2-3)
+- Phase 3: Dashboard Development & Handover (Week 4)
+
+4. FEES AND EXPENSES
+Services will be performed on a fixed-fee basis for a total cost of $25,000. Billing will be invoiced 50% upfront at project initiation and 50% upon successful completion and delivery of Power BI dashboards.

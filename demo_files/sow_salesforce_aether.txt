@@ -1,0 +1,26 @@
+STATEMENT OF WORK (SOW)
+SALESFORCE CRM IMPLEMENTATION SERVICES
+
+This Statement of Work ("SOW") is entered into by and between Sikich LLP ("Sikich") and Aether Logistics Inc. ("Client").
+
+1. PROJECT OVERVIEW
+Aether Logistics Inc. is seeking to implement Salesforce Sales Cloud to streamline its customer relationship management, sales pipelines, and logistics tracking workflows. Sikich will provide professional consulting, configuration, and training services as described herein.
+
+2. SCOPE OF SERVICES
+Sikich will perform the following activities for Aether Logistics Inc.:
+- Requirements gathering and process mapping workshops.
+- Configuration of Salesforce standard objects (Leads, Accounts, Contacts, Opportunities).
+- Creation of custom fields and page layouts tailored to logistics tracking.
+- Setup of sales forecasting and pipeline reports/dashboards.
+- Integration of Outlook email tracking.
+- Post-go-live support and two training sessions for the Aether Logistics Inc. sales team.
+
+3. TIMELINE & DELIVERABLES
+The project is scheduled to begin on July 1, 2026, with an estimated duration of eight (8) weeks.
+Key Milestones:
+- Phase 1: discovery & Design (Weeks 1-2)
+- Phase 2: Configuration & Testing (Weeks 3-6)
+- Phase 3: Training & Go-Live (Weeks 7-8)
+
+4. FEES AND EXPENSES
+Services will be performed on a fixed-fee basis for a total cost of $45,000. Billing will occur in three equal installments of $15,000 upon achievement of milestone deliverables.

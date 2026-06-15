@@ -65,88 +65,257 @@ class FileService(BaseService):
         except Exception as e:
             raise self._handle_error("list_files", e, tags=tags)
 
-    def delete_file(self, file_hash: str) -> bool:
+    def delete_file(self, file_hash: str) -> Dict[str, Any]:
         """
-        Delete file from all storage locations.
+        Delete a file from every storage location. Tolerant of orphans.
 
-        This performs a complete cleanup:
-        1. Deletes ALL chunks from Azure AI Search (full scan by file_hash)
-        2. Deletes blob(s) from storage (original + anonymized if present)
-        3. Deletes graph data (vertices + orphan cleanup)
-        4. Deletes metadata from table storage
-
-        Args:
-            file_hash: SHA-256 hash of the file to delete
+        Pipeline (each step idempotent; failures in earlier steps do NOT
+        block later steps so an orphan record always finishes cleanup):
+          1. Read metadata (best-effort; may be None for orphans)
+          2. Delete ALL chunks for this file_hash from search index
+          3. Delete primary blob (if known)
+          4. Delete anonymized chunks + blob (if recorded)
+          5. Delete graph vertices/edges
+          6. Delete EVERY Table row sharing this PartitionKey
+             (claim + real + any orphan duplicates)
 
         Returns:
-            True if successful
+            {
+                "deleted": bool,
+                "filename": str,
+                "rows_removed": int,
+                "scrubbed_orphans": int,
+                "chunks_removed": int,
+                "blob_removed": bool,
+                "warnings": List[str],
+            }
 
         Raises:
-            Exception if deletion fails
+            ValueError if nothing at all could be deleted.
         """
         self._log_operation_start("delete_file", file_hash=file_hash[:16])
+        warnings: List[str] = []
 
         try:
-            # 1. Get metadata
             metadata = self.metadata_repo.get_by_hash(file_hash)
-            if not metadata:
-                raise ValueError(f"File with hash {file_hash} not found")
+            filename = (metadata or {}).get('original_filename') or 'Unknown'
+            self.logger.info(f"Deleting file: {filename} ({file_hash[:16]})")
 
-            filename = metadata.get('original_filename', 'Unknown')
-            self.logger.info(f"Deleting file: {filename}")
-
-            # 2. Delete ALL chunks from Azure AI Search (thorough scan)
+            chunks_removed = 0
             if self.search_client:
                 try:
-                    deleted_count = self._delete_all_chunks_from_index(file_hash)
-                    self.logger.info(f"Deleted {deleted_count} chunks from search index for: {filename}")
+                    chunks_removed = self._delete_all_chunks_from_index(file_hash)
+                    self.logger.info(f"Removed {chunks_removed} chunks for {filename}")
                 except Exception as e:
-                    self.logger.warning(f"Full index scan deletion failed for {file_hash}, falling back to chunk_ids: {e}")
-                    self._delete_chunks_by_ids(metadata)
-            else:
+                    warnings.append(f"chunk_index_scan_failed: {e}")
+                    self.logger.warning(
+                        f"Index scan deletion failed for {file_hash[:16]}, "
+                        f"falling back to chunk_ids: {e}"
+                    )
+                    if metadata:
+                        self._delete_chunks_by_ids(metadata)
+            elif metadata:
                 self._delete_chunks_by_ids(metadata)
 
-            # 3. Delete blob(s) from storage
-            self.blob_repo.delete(metadata['blob_name'])
-            self.logger.info(f"Deleted blob: {metadata['blob_name']}")
+            blob_removed = False
+            blob_name = (metadata or {}).get('blob_name') or ''
+            if blob_name:
+                try:
+                    self.blob_repo.delete(blob_name)
+                    blob_removed = True
+                except Exception as e:
+                    warnings.append(f"blob_delete_failed: {e}")
+                    self.logger.warning(f"Could not delete blob {blob_name}: {e}")
 
-            # 3a. Delete anonymized chunks from vector store
-            anon_chunk_ids = metadata.get('anonymized_chunk_ids', [])
-            if anon_chunk_ids:
-                self.logger.info(f"Deleting {len(anon_chunk_ids)} anonymized chunks")
-                for chunk_id in anon_chunk_ids:
+            if metadata:
+                for chunk_id in metadata.get('anonymized_chunk_ids', []) or []:
                     try:
                         self.vector_store.delete([chunk_id])
                     except Exception as e:
-                        self.logger.warning(f"Could not delete anonymized chunk {chunk_id}: {e}")
+                        warnings.append(f"anon_chunk_failed: {e}")
+                anon_blob = metadata.get('anonymized_blob_name', '')
+                if anon_blob:
+                    try:
+                        self.blob_repo.delete(anon_blob)
+                    except Exception as e:
+                        warnings.append(f"anon_blob_failed: {e}")
 
-            # 3b. Delete anonymized blob from storage
-            anon_blob = metadata.get('anonymized_blob_name', '')
-            if anon_blob:
-                try:
-                    self.blob_repo.delete(anon_blob)
-                    self.logger.info(f"Deleted anonymized blob: {anon_blob}")
-                except Exception as e:
-                    self.logger.warning(f"Could not delete anonymized blob {anon_blob}: {e}")
-
-            # 4. Delete from graph database (if configured)
             if self.graph_repo:
                 try:
                     self.graph_repo.delete_document_and_edges(file_hash)
-                    self.logger.info(f"Deleted graph data for: {filename}")
                 except Exception as e:
+                    warnings.append(f"graph_delete_failed: {e}")
                     self.logger.warning(f"Could not delete graph data for {file_hash}: {e}")
 
-            # 5. Delete metadata (last — so retries are possible if earlier steps fail)
-            self.metadata_repo.delete(file_hash)
-            self.logger.info(f"Successfully deleted file: {filename}")
+            all_rows = self.metadata_repo.list_orphans_for_hash(file_hash)
+            rows_removed = 0
+            for entity in all_rows:
+                pk = entity.get('PartitionKey', file_hash)
+                rk = entity.get('RowKey', '')
+                if not rk:
+                    continue
+                if self.metadata_repo.delete_by_partition_and_row(pk, rk):
+                    rows_removed += 1
 
-            self._log_operation_end("delete_file", success=True, filename=filename)
+            if rows_removed == 0 and not blob_removed and chunks_removed == 0:
+                raise ValueError(f"File with hash {file_hash} not found")
 
-            return True
+            scrubbed_orphans = max(0, rows_removed - 1)
+            self._log_operation_end(
+                "delete_file", success=True, filename=filename,
+                rows_removed=rows_removed,
+                scrubbed_orphans=scrubbed_orphans,
+                chunks_removed=chunks_removed,
+            )
+            return {
+                "deleted": True,
+                "filename": filename,
+                "rows_removed": rows_removed,
+                "scrubbed_orphans": scrubbed_orphans,
+                "chunks_removed": chunks_removed,
+                "blob_removed": blob_removed,
+                "warnings": warnings,
+            }
 
+        except ValueError:
+            raise
         except Exception as e:
             raise self._handle_error("delete_file", e, file_hash=file_hash[:16])
+
+    # ------------------------------------------------------------------
+    # Orphan scan + scrub (admin)
+    # ------------------------------------------------------------------
+
+    def scan_orphans(self, claim_ttl_seconds: int = 1800) -> Dict[str, Any]:
+        """List stale claim rows + duplicate hash rows in Azure Table."""
+        try:
+            stale_claims = self.metadata_repo.find_stale_claims(claim_ttl_seconds)
+            duplicates = self.metadata_repo.find_duplicate_hash_rows()
+            return {
+                "stale_claims": [
+                    {
+                        "file_hash": c.get("PartitionKey", ""),
+                        "original_filename": c.get("original_filename", ""),
+                        "claim_timestamp": c.get("claim_timestamp", ""),
+                    }
+                    for c in stale_claims
+                ],
+                "duplicate_rows": duplicates,
+                "stale_claim_count": len(stale_claims),
+                "duplicate_row_count": len(duplicates),
+            }
+        except Exception as e:
+            raise self._handle_error("scan_orphans", e)
+
+    def scrub_orphans(self, claim_ttl_seconds: int = 1800) -> Dict[str, Any]:
+        """Delete stale claim rows + orphan duplicate rows."""
+        try:
+            report = self.scan_orphans(claim_ttl_seconds=claim_ttl_seconds)
+            stale_removed = 0
+            for c in report["stale_claims"]:
+                pk = c["file_hash"]
+                if self.metadata_repo.delete_by_partition_and_row(pk, "__claim__"):
+                    stale_removed += 1
+            orphan_removed = 0
+            for d in report["duplicate_rows"]:
+                if self.metadata_repo.delete_by_partition_and_row(
+                    d["PartitionKey"], d["RowKey"]
+                ):
+                    orphan_removed += 1
+            self.logger.info(
+                f"scrub_orphans: removed {stale_removed} stale claims and "
+                f"{orphan_removed} duplicate rows"
+            )
+            return {
+                "stale_claims_removed": stale_removed,
+                "orphan_rows_removed": orphan_removed,
+            }
+        except Exception as e:
+            raise self._handle_error("scrub_orphans", e)
+
+    # ------------------------------------------------------------------
+    # Orphan BLOB scan + scrub (admin)
+    # ------------------------------------------------------------------
+
+    def scan_orphan_blobs(self, min_age_seconds: int = 86400) -> Dict[str, Any]:
+        """List blobs in the container that have no metadata row.
+
+        Result of the L2 design: a retryable-failure blob stays in storage
+        so /ingestion can retry from blob. If the user never retries, the
+        blob accumulates with no corresponding metadata row. This scan
+        finds them.
+
+        Safety filter: `min_age_seconds` (default 24h) excludes very
+        recent blobs to avoid racing live uploads — the L2 pipeline
+        uploads the blob seconds before writing the metadata row, so a
+        zero-age check would false-positive every in-flight upload.
+
+        Returns:
+            {"orphan_blobs": [...], "orphan_blob_count": N}
+        """
+        try:
+            from datetime import datetime, timezone, timedelta
+
+            all_blobs = self.blob_repo.list_blobs_with_metadata()
+            known_files = self.metadata_repo.list_all()
+            known_blob_names = {
+                f.get("blob_name") for f in known_files if f.get("blob_name")
+            }
+
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=min_age_seconds)
+
+            orphans: List[Dict[str, Any]] = []
+            for b in all_blobs:
+                name = b.get("name", "")
+                if not name or name in known_blob_names:
+                    continue
+                lm = b.get("last_modified")
+                # last_modified from Azure SDK is tz-aware UTC; skip too-young.
+                if lm is not None and lm > cutoff:
+                    continue
+                orphans.append({
+                    "blob_name": name,
+                    "size": b.get("size", 0),
+                    "last_modified": lm.isoformat() if lm is not None else None,
+                })
+            return {
+                "orphan_blobs": orphans,
+                "orphan_blob_count": len(orphans),
+                "min_age_seconds": min_age_seconds,
+            }
+        except Exception as e:
+            raise self._handle_error("scan_orphan_blobs", e)
+
+    def scrub_orphan_blobs(self, min_age_seconds: int = 86400) -> Dict[str, Any]:
+        """Delete blobs that have no metadata row and are older than the cutoff.
+
+        Per-blob failures are logged and counted but never abort the sweep.
+        """
+        try:
+            report = self.scan_orphan_blobs(min_age_seconds=min_age_seconds)
+            removed = 0
+            failed = 0
+            for o in report["orphan_blobs"]:
+                try:
+                    self.blob_repo.delete(o["blob_name"])
+                    removed += 1
+                except Exception as e:
+                    failed += 1
+                    self.logger.warning(
+                        f"scrub_orphan_blobs: failed to delete {o['blob_name']}: {e}"
+                    )
+            self.logger.info(
+                f"scrub_orphan_blobs: removed {removed} orphan blobs "
+                f"(failed {failed}, min_age_seconds={min_age_seconds})"
+            )
+            return {
+                "orphan_blobs_removed": removed,
+                "orphan_blobs_failed": failed,
+                "orphan_blobs_scanned": report["orphan_blob_count"],
+                "min_age_seconds": min_age_seconds,
+            }
+        except Exception as e:
+            raise self._handle_error("scrub_orphan_blobs", e)
 
     def _delete_all_chunks_from_index(self, file_hash: str) -> int:
         """Delete all Azure AI Search documents belonging to a file_hash.

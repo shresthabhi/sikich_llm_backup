@@ -251,3 +251,17 @@ class BlobRepository(ABC):
             True if blob exists
         """
         pass
+
+    @abstractmethod
+    def list_blobs_with_metadata(self) -> List[Dict[str, Any]]:
+        """
+        List every blob in the container with name + last_modified + size.
+
+        Used by the admin orphan-blob sweep to find blobs whose owning
+        metadata row no longer exists (or never existed because a
+        retryable failure was never retried).
+
+        Returns:
+            List of dicts: {"name": str, "last_modified": datetime, "size": int}
+        """
+        pass

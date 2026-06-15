@@ -313,9 +313,9 @@ def test_list_templates(mock_orchestrator):
         }
     ]
     mock_orchestrator.template_manager = MagicMock()
-            mock_orchestrator.template_manager.list_templates.return_value = mock_templates
-    
-            result = list_templates.func()
+    mock_orchestrator.template_manager.list_templates.return_value = mock_templates
+
+    result = list_templates.func()
     assert result['count'] == 1
     assert result['templates'] == mock_templates
 

@@ -1,0 +1,25 @@
+STATEMENT OF WORK (SOW)
+FILEVINE LEGAL OPERATIONS OPTIMIZATION
+
+This Statement of Work ("SOW") is entered into by and between Sikich LLP ("Sikich") and Aether Logistics Inc. ("Client").
+
+1. PROJECT OVERVIEW
+Aether Logistics Inc. requires optimization of its internal legal operations workflows within the Filevine platform. Sikich will provide workflow design, template customization, and integration services to improve case management efficiency.
+
+2. SCOPE OF SERVICES
+Sikich will perform the following activities for Aether Logistics Inc.:
+- Review and refine existing case templates and folder structures.
+- Design and implement automated task flows and deadline triggers.
+- Customize DocuSign integration for seamless contract execution.
+- Create custom reports for legal team billing and workload distribution.
+- Conduct one administrator training session.
+
+3. TIMELINE & DELIVERABLES
+The project is scheduled to begin on September 1, 2026, with an estimated duration of six (6) weeks.
+Key Milestones:
+- Phase 1: Workflow Audit & Design (Weeks 1-2)
+- Phase 2: Template Configuration (Weeks 3-4)
+- Phase 3: Integration & Launch (Weeks 5-6)
+
+4. FEES AND EXPENSES
+Services will be performed on a Time and Materials (T&M) basis, at an hourly rate of $220/hour. The total estimated fee for this project is $30,000. Invoice billing will occur bi-weekly based on actual hours worked.
