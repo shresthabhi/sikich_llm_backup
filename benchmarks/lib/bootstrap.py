@@ -1,0 +1,55 @@
+"""Standalone bootstrap: build LLM clients + pipeline objects without Azure Storage/Search."""
+
+import os
+
+from dotenv import load_dotenv
+from langchain_openai import AzureChatOpenAI
+
+from core.config import Settings
+from core.llm import LLMProvider
+from core.processing.entity_detector import EntityDetectionPipeline
+from core.processing.anonymizer_v2 import AnonymizationServiceV2
+from core.processing.file_processor import MultiFormatProcessor
+
+_API_VERSION = "2024-02-01"
+
+
+def build_llm_clients():
+    """Return (smart_llm, fast_llm).
+
+    Prefer the app's Settings + LLMProvider. If Settings validation fails
+    (e.g. Azure Search/Storage vars absent), fall back to building the two
+    Azure OpenAI chat clients directly from AZURE_OPENAI_* only.
+    """
+    load_dotenv()
+    try:
+        settings = Settings()
+        provider = LLMProvider(settings)
+        return provider.get_llm("smart"), provider.get_llm("fast")
+    except ValueError:
+        endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
+        api_key = os.getenv("AZURE_OPENAI_API_KEY")
+        smart_dep = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT_SMART", "gpt-4")
+        fast_dep = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT_FAST", "gpt-35-turbo")
+        if not endpoint or not api_key:
+            raise ValueError(
+                "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required."
+            )
+        smart = AzureChatOpenAI(
+            azure_deployment=smart_dep, api_version=_API_VERSION,
+            azure_endpoint=endpoint, api_key=api_key, temperature=0,
+        )
+        fast = AzureChatOpenAI(
+            azure_deployment=fast_dep, api_version=_API_VERSION,
+            azure_endpoint=endpoint, api_key=api_key, temperature=0,
+        )
+        return smart, fast
+
+
+def build_anonymizer(spacy_model: str = "en_core_web_lg") -> AnonymizationServiceV2:
+    pipeline = EntityDetectionPipeline(spacy_model=spacy_model)
+    return AnonymizationServiceV2(pipeline=pipeline)
+
+
+def build_file_processor() -> MultiFormatProcessor:
+    return MultiFormatProcessor()
