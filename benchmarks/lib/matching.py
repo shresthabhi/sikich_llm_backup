@@ -20,7 +20,7 @@ def normalize(value: str) -> str:
 
 def best_score(a: str, b: str) -> float:
     """Fuzzy similarity (0-100) between two values after normalization."""
-    return fuzz.token_set_ratio(normalize(a), normalize(b))
+    return float(fuzz.token_set_ratio(normalize(a), normalize(b)))
 
 
 def is_match(value: str, candidates: list, threshold: float = 85) -> tuple:

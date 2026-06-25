@@ -165,16 +165,18 @@ def _build_sections(file_path, text, truncated, detected, redaction,
     off_vals = [f["value"] for f in detected.get("off", [])]
     on_vals = [f["value"] for f in detected.get("on", [])]
     recall_rows = []
+    primary_vals = [v["value"] for v in detected[primary]]
     for f in opus:
         if f["type"] not in entity_types:
             continue
-        m_on, score = matching.is_match(f["value"], on_vals) if on_vals else (False, 0.0)
+        m_on, _ = matching.is_match(f["value"], on_vals) if on_vals else (False, 0.0)
         m_off, _ = matching.is_match(f["value"], off_vals) if off_vals else (False, 0.0)
         m_g4, _ = matching.is_match(f["value"], gpt4_vals) if gpt4_vals else (False, 0.0)
         m_g35, _ = matching.is_match(f["value"], gpt35_vals) if gpt35_vals else (False, 0.0)
+        _, primary_score = matching.is_match(f["value"], primary_vals) if primary_vals else (False, 0.0)
         recall_rows.append([f["value"], f["type"],
                             "Y" if m_off else "N", "Y" if m_on else "N",
-                            "Y" if m_g4 else "N", "Y" if m_g35 else "N", round(score, 1)])
+                            "Y" if m_g4 else "N", "Y" if m_g35 else "N", round(primary_score, 1)])
     recall_detail = {
         "title": "RECALL DETAIL",
         "header": ["value", "type", "detected_off", "detected_on",
@@ -197,13 +199,15 @@ def _build_sections(file_path, text, truncated, detected, redaction,
     opus_fin = sum(1 for f in opus if f["type"] in fin_types)
     redact_rows = []
     for mode, (_, stats) in redaction.items():
+        sys_fin = sum(1 for f in detected[mode] if f.get("type") in fin_types)
         redact_rows.append([mode, stats["exact_matches"], stats["fuzzy_matches"],
                             stats["financial_values_redacted"],
+                            sys_fin,
                             stats["total_redactions"], opus_fin])
     redact_stats = {
         "title": "REDACTION STATS",
         "header": ["detect_mode", "exact", "fuzzy", "financial_redacted",
-                   "total", "opus_financial_count"],
+                   "system_financial_detected", "total", "opus_financial_count"],
         "rows": redact_rows,
     }
 
@@ -245,7 +249,11 @@ def main(argv=None) -> int:
               "first).", file=sys.stderr)
         return 2
 
-    _full_run(args)
+    try:
+        _full_run(args)
+    except (ValueError, FileNotFoundError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
     return 0
 
 

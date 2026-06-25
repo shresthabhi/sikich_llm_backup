@@ -44,6 +44,18 @@ def test_run_redaction_builds_approved_names():
     assert "[ENTITY_001]" in redacted
 
 
+def test_to_field_maps_money_to_financial():
+    out = detection.to_field({"name": "$1,000,000", "label": "MONEY",
+                              "source_type": "regex", "confidence": 1.0})
+    assert out["type"] == "FINANCIAL"
+
+
+def test_to_field_leaves_percentage_unchanged():
+    out = detection.to_field({"name": "5%", "label": "PERCENTAGE",
+                              "source_type": "regex", "confidence": 1.0})
+    assert out["type"] == "PERCENTAGE"
+
+
 def test_survival_check_flags_leaks():
     fields = [{"value": "Acme Corp", "type": "ORG"},
               {"value": "Jane Doe", "type": "PERSON"}]

@@ -43,6 +43,7 @@ def parse_judge_json(text: str) -> list:
     """Extract and parse the first JSON array from an LLM response."""
     if not text:
         return []
+    # Assumes a single JSON array (the prompt requests exactly one); multi-array output falls back to [].
     start = text.find("[")
     end = text.rfind("]")
     if start < 0 or end <= start:

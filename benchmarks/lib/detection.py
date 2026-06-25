@@ -2,12 +2,17 @@
 
 from benchmarks.lib.matching import normalize
 
+# Map system-emitted labels to the benchmark taxonomy (case-insensitive keys).
+_LABEL_ALIASES = {"MONEY": "FINANCIAL"}
+
 
 def to_field(entity: dict) -> dict:
     """Convert a discover_entities() dict to a benchmark field dict."""
+    label = entity.get("label", "")
+    label = _LABEL_ALIASES.get(label.upper(), label)
     return {
         "value": entity.get("name", ""),
-        "type": entity.get("label", ""),
+        "type": label,
         "confidence": entity.get("confidence"),
         "source": entity.get("source_type"),
     }
