@@ -69,17 +69,23 @@ def _full_run(args) -> None:
                  for name in detected}
 
     # OpenAI judges
-    gpt4 = judges.run_openai_judge(text, smart, args.max_chars) \
-        if args.judge in ("gpt4", "both") else []
-    gpt35 = judges.run_openai_judge(text, fast, args.max_chars) \
-        if args.judge in ("gpt35", "both") else []
+    if args.judge in ("gpt4", "both"):
+        gpt4, gpt4_available = judges.run_openai_judge_safe(text, smart, args.max_chars)
+    else:
+        gpt4, gpt4_available = [], True
+
+    if args.judge in ("gpt35", "both"):
+        gpt35, gpt35_available = judges.run_openai_judge_safe(text, fast, args.max_chars)
+    else:
+        gpt35, gpt35_available = [], True
 
     # Recall of system detection (detect=on preferred, else the single mode run)
     primary = "on" if "on" in detected else next(iter(detected))
     sys_recall = matching.compute_recall(opus, detected[primary])
 
     sections = _build_sections(args.file, text, truncated, detected, redaction,
-                               opus, gpt4, gpt35, primary, sys_recall)
+                               opus, gpt4, gpt35, primary, sys_recall,
+                               gpt4_available, gpt35_available)
     output = report.render_report(sections)
 
     if args.out:
@@ -91,7 +97,8 @@ def _full_run(args) -> None:
 
 
 def _build_sections(file_path, text, truncated, detected, redaction,
-                    opus, gpt4, gpt35, primary, sys_recall) -> list:
+                    opus, gpt4, gpt35, primary, sys_recall,
+                    gpt4_available=True, gpt35_available=True) -> list:
     entity_types = matching.ENTITY_TYPES
     fin_types = matching.FINANCIAL_TYPES
 
@@ -146,8 +153,10 @@ def _build_sections(file_path, text, truncated, detected, redaction,
         "header": ["judge", "count", "recall_vs_opus"],
         "rows": [
             ["opus", len(opus), 100.0],
-            ["gpt4", len(gpt4), judge_recall(gpt4)],
-            ["gpt35", len(gpt35), judge_recall(gpt35)],
+            ["gpt4", len(gpt4) if gpt4_available else 0,
+             judge_recall(gpt4) if gpt4_available else "unavailable"],
+            ["gpt35", len(gpt35) if gpt35_available else 0,
+             judge_recall(gpt35) if gpt35_available else "unavailable"],
         ],
     }
 

@@ -1,6 +1,7 @@
 """PII judge: OpenAI-model judging, JSON parsing, and Opus-judgment loading."""
 
 import json
+import sys
 
 ALLOWED_TYPES = {"PERSON", "ORG", "EMAIL", "PHONE", "DATE", "ADDRESS",
                  "FINANCIAL", "PERCENTAGE"}
@@ -76,3 +77,17 @@ def run_openai_judge(text: str, llm, max_chars: int = 30000) -> list:
     response = llm.invoke(prompt)
     content = getattr(response, "content", str(response))
     return parse_judge_json(content)
+
+
+def run_openai_judge_safe(text: str, llm, max_chars: int = 30000) -> tuple:
+    """Like run_openai_judge, but never raises.
+
+    Returns (fields, True) on success, or ([], False) on any exception,
+    printing a warning to stderr.
+    """
+    try:
+        fields = run_openai_judge(text, llm, max_chars)
+        return fields, True
+    except Exception as exc:
+        print(f"WARNING: judge call failed: {exc}", file=sys.stderr)
+        return [], False

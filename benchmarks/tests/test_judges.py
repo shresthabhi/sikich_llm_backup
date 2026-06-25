@@ -53,3 +53,24 @@ def test_run_openai_judge_caps_text_and_parses():
     assert out == [{"value": "Acme", "type": "ORG"}]
     # prompt should contain only the capped slice of the document
     assert llm.last_prompt.count("X") == 100
+
+
+def test_run_openai_judge_safe_success():
+    llm = _FakeLLM('[{"value": "Acme", "type": "ORG"}]')
+    fields, available = judges.run_openai_judge_safe("some text", llm)
+    assert available is True
+    assert fields == [{"value": "Acme", "type": "ORG"}]
+
+
+class _FailLLM:
+    def invoke(self, prompt):
+        raise RuntimeError("boom")
+
+
+def test_run_openai_judge_safe_handles_exception(capsys):
+    llm = _FailLLM()
+    fields, available = judges.run_openai_judge_safe("some text", llm)
+    assert available is False
+    assert fields == []
+    captured = capsys.readouterr()
+    assert "WARNING" in captured.err
