@@ -13,6 +13,20 @@ from core.processing.file_processor import MultiFormatProcessor
 
 _API_VERSION = "2024-02-01"
 
+# Project root = two levels up from this file (benchmarks/lib/bootstrap.py).
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def load_env() -> None:
+    """Load environment the same way the app does (api/dependencies.py):
+    config.env (committed, non-secret defaults — incl. deployment names) first,
+    then .env (secrets) with override. Loading only .env would miss the
+    AZURE_OPENAI_CHAT_DEPLOYMENT_* names that live in config.env, causing the
+    LLM clients to fall back to non-existent deployments (404 DeploymentNotFound).
+    """
+    load_dotenv(os.path.join(_PROJECT_ROOT, "config.env"))
+    load_dotenv(os.path.join(_PROJECT_ROOT, ".env"), override=True)
+
 
 def build_llm_clients():
     """Return (smart_llm, fast_llm).
@@ -21,7 +35,7 @@ def build_llm_clients():
     (e.g. Azure Search/Storage vars absent), fall back to building the two
     Azure OpenAI chat clients directly from AZURE_OPENAI_* only.
     """
-    load_dotenv()
+    load_env()
     try:
         settings = Settings()
         provider = LLMProvider(settings)
@@ -53,3 +67,8 @@ def build_anonymizer(spacy_model: str = "en_core_web_lg") -> AnonymizationServic
 
 def build_file_processor() -> MultiFormatProcessor:
     return MultiFormatProcessor()
+
+
+# Load env on import so every builder (file processor reads Doc Intelligence
+# vars at construction) sees config.env + .env, not just build_llm_clients().
+load_env()
