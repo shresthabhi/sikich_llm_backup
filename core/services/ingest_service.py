@@ -949,19 +949,18 @@ class IngestService(BaseService):
             text = " ".join([chunk.page_content for chunk in retrieved_chunks])
             classify_prompt = (
                 "Classify this document into exactly ONE of the following categories:\n"
-                "- SOW (Statement of Work — scope, deliverables, pricing, timelines)\n"
+                "- SOW CR (Statement of Work or Change Order — scope, deliverables, pricing, timelines, amendments)\n"
                 "- MSA (Master Service Agreement — legal terms, conditions, general agreement)\n"
-                "- Change Order (amendments or additions to an existing SOW)\n"
-                "- Meeting Notes (meeting minutes, action items, discussion summaries)\n"
-                "- NDA (Non-Disclosure Agreement)\n"
-                "- Proposal (sales proposal, pitch, estimate)\n"
-                "- Invoice (billing, payment request)\n"
-                "- Data Map (data mapping, field mapping, migration mapping)\n"
-                "- Risk Register (risk assessment, risk log)\n"
-                "- Training Material (guides, manuals, training docs)\n"
-                "- Other\n\n"
+                "- Meeting Notes (meeting minutes, action items, discussion summaries, transcripts, recordings)\n"
+                "- Proposal and Estimates (sales proposal, pitch, RFP, RFI, estimation memo)\n"
+                "- Industry Insight (industry knowledge, client knowledge, training material for industry roles)\n"
+                "- Solution Knowledge (technology best practices, solution design, technical documentation)\n"
+                "- Process Workflow (best practices, playbooks, lessons learned, delivery kick off)\n"
+                "- Project Management (project kick off, project plan, weekly update, project closure)\n"
+                "- Data Asset (data mapping, field mapping, migration mapping, data best practices)\n"
+                "- Other (anything that does not fit the above categories)\n\n"
                 f"Document content:\n{text[:6000]}\n\n"
-                "Respond with ONLY the category name (e.g., \"SOW\"), nothing else."
+                "Respond with ONLY the category name (e.g., \"SOW CR\"), nothing else."
             )
 
             fast_llm = self.llm_provider.get_llm("fast")
@@ -969,9 +968,9 @@ class IngestService(BaseService):
 
             # Normalize: extract just the category keyword
             valid_categories = {
-                "SOW", "MSA", "Change Order", "Meeting Notes", "NDA",
-                "Proposal", "Invoice", "Data Map", "Risk Register",
-                "Training Material", "Other"
+                "SOW CR", "MSA", "Meeting Notes", "Proposal and Estimates",
+                "Industry Insight", "Solution Knowledge", "Process Workflow",
+                "Project Management", "Data Asset", "Other"
             }
             category = response.split("(")[0].strip().strip('"').strip("'")
             if category not in valid_categories:
