@@ -1,0 +1,18 @@
+[
+  {"value": "Marcus Halloway", "type": "PERSON"},
+  {"value": "Elena Vasquez", "type": "PERSON"},
+  {"value": "Brightline Logistics Inc", "type": "ORG"},
+  {"value": "Cedar Grove Capital LLC", "type": "ORG"},
+  {"value": "Salesforce", "type": "ORG"},
+  {"value": "m.halloway@brightlinelogistics.com", "type": "EMAIL"},
+  {"value": "+1 (415) 552-7834", "type": "PHONE"},
+  {"value": "1200 Harbor View Dr, Suite 450, San Francisco, CA 94111", "type": "ADDRESS"},
+  {"value": "CTR-2025-0098", "type": "ID"},
+  {"value": "March 3, 2025", "type": "DATE"},
+  {"value": "09SEP25", "type": "DATE"},
+  {"value": "December 1, 2025", "type": "DATE"},
+  {"value": "$128,500.00", "type": "FINANCIAL"},
+  {"value": "$4,250.00", "type": "FINANCIAL"},
+  {"value": "15%", "type": "PERCENTAGE"},
+  {"value": "7.5%", "type": "PERCENTAGE"}
+]

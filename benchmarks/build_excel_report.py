@@ -3,13 +3,14 @@
 Runs the same pipeline as benchmark_anonymization.py (Pass 2) but writes a
 formatted .xlsx instead of TSV, with these tabs:
 
-  - CONTAINING FIELDS (Opus ref)   : ground truth, type-sorted
-  - DISCOVERED FIELDS (system)      : detect=on only, type-sorted
-  - GPT4 (chat-model)               : that judge's discovered PII, type-sorted
-  - GPT35 (gpt-4o-mini)             : that judge's discovered PII, type-sorted
-  - JUDGE COMPARISON                : count, accuracy% vs Opus, recall gaps,
-                                      possible false positives
-  - REDACTION STATS / SURVIVAL CHECK: carried over from the standard report
+  - CONTAINING FIELDS (Opus 4.8 ref)     : ground truth, type-sorted
+  - DISCOVERED FIELDS (gpt-4o-mini)      : detect=on, verifier = production
+                                           gpt-4o-mini, type-sorted
+  - DISCOVERED FIELDS (gpt-5-mini)       : same pipeline, LLM-verification step
+                                           swapped to the newest model (gpt-5-mini)
+  - COMPARISON                           : count, accuracy% vs Opus, recall gaps,
+                                           possible false positives — production
+                                           verifier vs newer verifier
 
 Usage:
   python benchmarks/build_excel_report.py --file F --opus-judge out/F.opus.json --out out/F.xlsx
@@ -32,6 +33,10 @@ from benchmarks.lib import bootstrap, detection, extraction, judges, matching
 _TYPE_ORDER = ["ORG", "PERSON", "EMAIL", "PHONE", "DATE", "ADDRESS",
                "FINANCIAL", "PERCENTAGE", "OTHER"]
 _ALIASES = {"MONEY": "FINANCIAL"}
+
+# Newest available GPT deployment, used as an alternative LLM-verification model
+# to show the effect of upgrading from the production gpt-4o-mini verifier.
+_NEW_VERIFY_DEPLOYMENT = "gpt-5-mini"
 
 _HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
@@ -97,54 +102,48 @@ def build(file_path, opus_path, out_path, max_chars=30000):
     smart, fast = bootstrap.build_llm_clients()
     anonymizer = bootstrap.build_anonymizer()
 
+    # Production run: LLM-verification uses the system's fast model (gpt-4o-mini).
     detected_on = detection.run_system_detection(text, anonymizer, fast, True)
-    redacted_on, stats_on = detection.run_redaction(text, detected_on, anonymizer)
 
-    gpt4, gpt4_ok = judges.run_openai_judge_safe(text, smart, max_chars)
-    gpt35, gpt35_ok = judges.run_openai_judge_safe(text, fast, max_chars)
+    # Upgraded run: same pipeline, LLM-verification swapped to the newest model.
+    new_verifier = bootstrap.build_chat_client(_NEW_VERIFY_DEPLOYMENT)
+    detected_new = detection.run_system_detection(text, anonymizer, new_verifier, True)
 
     entity_types = matching.ENTITY_TYPES
-    fin_types = matching.FINANCIAL_TYPES
     opus_entity_vals = [f["value"] for f in opus if _canon_type(f["type"]) in entity_types]
     opus_all_vals = [f["value"] for f in opus]
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
 
-    # 1. CONTAINING FIELDS (Opus ref) — sorted
-    _add_sheet(wb, "CONTAINING FIELDS (Opus ref)", ["value", "type"],
+    # 1. CONTAINING FIELDS (Opus 4.8 ref) — sorted
+    _add_sheet(wb, "CONTAINING FIELDS (Opus 4.8 ref)", ["value", "type"],
                [[f["value"], _canon_type(f["type"])] for f in _sort_fields(opus)])
 
-    # 2. DISCOVERED FIELDS (system) — detect on only, sorted
-    _add_sheet(wb, "DISCOVERED FIELDS (system)",
+    # 2. DISCOVERED FIELDS (gpt-4o-mini) — production verifier, sorted
+    _add_sheet(wb, "DISCOVERED FIELDS (gpt-4o-mini)",
                ["entity", "type", "confidence", "source"],
                [[f["value"], _canon_type(f["type"]), f.get("confidence"), f.get("source")]
                 for f in _sort_fields(detected_on)])
 
-    # 3 & 4. Judge discovered fields, sorted
-    g4_rows = [[f["value"], _canon_type(f["type"])] for f in _sort_fields(gpt4)]
-    g35_rows = [[f["value"], _canon_type(f["type"])] for f in _sort_fields(gpt35)]
-    _add_sheet(wb, "GPT4 (chat-model)", ["value", "type"],
-               g4_rows if gpt4_ok else [["(judge unavailable)", ""]])
-    _add_sheet(wb, "GPT35 (gpt-4o-mini)", ["value", "type"],
-               g35_rows if gpt35_ok else [["(judge unavailable)", ""]])
+    # 3. DISCOVERED FIELDS (system + gpt-5-mini) — upgraded verifier, sorted
+    _add_sheet(wb, f"DISCOVERED FIELDS ({_NEW_VERIFY_DEPLOYMENT})",
+               ["entity", "type", "confidence", "source"],
+               [[f["value"], _canon_type(f["type"]), f.get("confidence"), f.get("source")]
+                for f in _sort_fields(detected_new)])
 
-    # 5. JUDGE COMPARISON — accuracy, recall gaps, possible false positives
+    # 4. COMPARISON — accuracy, recall gaps, possible false positives
     comp_rows = [
         ["opus (reference)", len(opus), 100.0, "", ""],
-        ["system (detect on)", len(detected_on), _accuracy(opus, detected_on),
+        ["system (gpt-4o-mini verifier)", len(detected_on), _accuracy(opus, detected_on),
          _recall_gaps(opus_entity_vals, detected_on),
          _possible_fps(opus_all_vals, detected_on)],
-        ["gpt4 (chat-model)", len(gpt4) if gpt4_ok else 0,
-         _accuracy(opus, gpt4) if gpt4_ok else "unavailable",
-         _recall_gaps(opus_entity_vals, gpt4) if gpt4_ok else "",
-         _possible_fps(opus_all_vals, gpt4) if gpt4_ok else ""],
-        ["gpt35 (gpt-4o-mini)", len(gpt35) if gpt35_ok else 0,
-         _accuracy(opus, gpt35) if gpt35_ok else "unavailable",
-         _recall_gaps(opus_entity_vals, gpt35) if gpt35_ok else "",
-         _possible_fps(opus_all_vals, gpt35) if gpt35_ok else ""],
+        [f"system ({_NEW_VERIFY_DEPLOYMENT} verifier)", len(detected_new),
+         _accuracy(opus, detected_new),
+         _recall_gaps(opus_entity_vals, detected_new),
+         _possible_fps(opus_all_vals, detected_new)],
     ]
-    ws = _add_sheet(wb, "JUDGE COMPARISON",
+    ws = _add_sheet(wb, "COMPARISON",
                     ["source", "count", "accuracy_%_vs_opus",
                      "what_was_missed (recall gaps)", "possible_false_positives"],
                     comp_rows)
@@ -152,23 +151,6 @@ def build(file_path, opus_path, out_path, max_chars=30000):
         ws.column_dimensions[col].width = 60
         for cell in ws[col]:
             cell.alignment = Alignment(wrap_text=True, vertical="top")
-
-    # 6. REDACTION STATS (detect on)
-    opus_fin = sum(1 for f in opus if _canon_type(f["type"]) in fin_types)
-    sys_fin = sum(1 for f in detected_on if _canon_type(f.get("type", "")) in fin_types)
-    _add_sheet(wb, "REDACTION STATS",
-               ["exact", "fuzzy", "financial_redacted",
-                "system_financial_detected", "total", "opus_financial_count"],
-               [[stats_on["exact_matches"], stats_on["fuzzy_matches"],
-                 stats_on["financial_values_redacted"], sys_fin,
-                 stats_on["total_redactions"], opus_fin]])
-
-    # 7. SURVIVAL CHECK (detect on) — Y = leak
-    surv = detection.survival_check(detected_on, redacted_on)
-    _add_sheet(wb, "SURVIVAL CHECK", ["entity", "type", "survived_in_redacted (Y=leak)"],
-               [[s["value"], _canon_type(s["type"]), "Y" if s["survived"] else "N"]
-                for s in _sort_fields([{"value": s["value"], "type": s["type"],
-                                        "survived": s["survived"]} for s in surv])])
 
     wb.save(out_path)
     return out_path

@@ -60,6 +60,26 @@ def build_llm_clients():
         return smart, fast
 
 
+def build_chat_client(deployment: str, api_version: str = "2024-12-01-preview",
+                      temperature=None) -> AzureChatOpenAI:
+    """Build an Azure chat client for an arbitrary deployment name.
+
+    Used to swap the LLM-verification model (e.g. compare the production
+    gpt-4o-mini verifier against a newer model like gpt-5-mini). Newer gpt-5
+    models reject temperature=0, so temperature defaults to unset (1).
+    """
+    load_env()
+    endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
+    api_key = os.getenv("AZURE_OPENAI_API_KEY")
+    if not endpoint or not api_key:
+        raise ValueError("AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required.")
+    kwargs = {"azure_deployment": deployment, "api_version": api_version,
+              "azure_endpoint": endpoint, "api_key": api_key}
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    return AzureChatOpenAI(**kwargs)
+
+
 def build_anonymizer(spacy_model: str = "en_core_web_lg") -> AnonymizationServiceV2:
     pipeline = EntityDetectionPipeline(spacy_model=spacy_model)
     return AnonymizationServiceV2(pipeline=pipeline)
