@@ -32,3 +32,10 @@ graphify-out/
 
 # My notes
 my_notes.md
+
+# Local project docs (not for git)
+AGENT_INSTRUCTIONS.md
+GLOSSARY.md
+KNOWN_ISSUES.md
+PROJECT_MEMORY.md
+TRANSFER_INDEX.md

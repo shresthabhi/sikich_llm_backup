@@ -124,7 +124,7 @@ Project_v1/
 │   │   ├── query_rewriter.py         # QueryRewriter — LLM multi-query expansion
 │   │   └── reranker.py               # LLMReranker + CohereReranker
 │   ├── processing/
-│   │   ├── file_processor.py         # MultiFormatProcessor (PDF/DOCX/TXT/XLSX)
+│   │   ├── file_processor.py         # MultiFormatProcessor — unified markdown parsing (DI for pdf/docx/pptx/img, pandas for xlsx/csv), tiered fallback
 │   │   ├── deduplication.py          # DeduplicationService (SHA-256 hash check)
 │   │   ├── chunker.py                # SmartChunker — MarkdownHeader + RecursiveChar (NEW)
 │   │   └── graph_extractor.py        # DynamicGraphExtractor — LLM entity/rel extraction (NEW)
@@ -185,7 +185,9 @@ Project_v1/
 
 **`processing_versions`**: tracks enrichment steps applied. Current known keys and values:
 - `"chunking"`: `"v2_smart_headers"` (SmartChunker — MarkdownHeader+RecursiveChar). Old docs have `"v1_markdown_headers"` (misnomer — was plain RecursiveChar).
-- `"summarization"`, `"entity_extraction"`: `"v1_gpt35_fast"`
+- `"summarization"`: `"v1_gpt35_fast"`
+- `"entity_extraction"`: `"v4_null_sanitized"` (category Pydantic schema + structured output + NullSanitizingBase placeholder cleanup, gpt-4). Old docs: `"v3_category_schema"`, `"v2_enriched"`, `"v1_gpt35_fast"`.
+- `"classification"`: `"v3_contrastive_signals"` (full-text + gpt-4 + density-based advisory signals + contrastive blurbs + disambiguation rules). Old docs: `"v2_fulltext_smart"`, `"v1_gpt35_fast"`.
 - `"graph_population"`: `"v1_initial"`
 - `"dynamic_graph_extraction"`: `"v1"`
 
@@ -350,12 +352,21 @@ POST /api/documents/upload
 → IngestService.ingest_and_index()
   → SHA-256 hash (DeduplicationService)
   → Check duplicate (MetadataRepository)
-  → Load & extract text (MultiFormatProcessor)
+  → Load & extract text (MultiFormatProcessor — unified markdown-with-tables)
+  → Cache parsed markdown to blob {file_hash}_parsed.md (parse-once, reused by all enrichment)
   → Upload blob (BlobRepository)
   → Chunk & index (SmartChunker + AzureSearch)
   → Save metadata (MetadataRepository)
-  → Optional: summarize, extract entities, populate graph, dynamic graph extraction
+  → Optional: summarize, classify, extract entities, populate graph, dynamic graph extraction
 ```
+
+**Unified parsing (MultiFormatProcessor):** every loader returns markdown-with-tables so chunking, entity extraction, and anonymization consume one consistent structure.
+- DI-eligible (pdf, docx, pptx, html, images) → Azure Document Intelligence (`load()`, markdown + tables), tiered fallback DI → native structured (python-docx/python-pptx) → OCR → raise.
+- Excel (xlsx/xls) → pandas/openpyxl → markdown table per sheet (sheet name = H2), DI fallback for merged/complex layout.
+- csv → pandas → markdown table; txt/md → native text; legacy `.doc/.ppt` → flagged (re-save to ooxml).
+- File type detected from upload filename extension, with magic-byte sniff fallback (`filetype` lib).
+
+**Parse-once cache (D5):** `_load_full_document_text()` reads `{file_hash}_parsed.md` first (no re-parse); on miss it re-parses the original blob and backfills the cache. Classification + entity extraction + anonymization all reuse this one parse → 1 DI call per doc, identical text everywhere. `parsed_blob_name` stored on FileMetadata; deleted with the doc.
 
 ### Streaming Upload Pipeline (SSE)
 ```
@@ -368,7 +379,8 @@ POST /api/documents/upload/stream  (multipart/form-data — same fields as /uplo
       start → file_start → step_start/step_done × N → file_done → summary → [DONE]
   → Heartbeat sent every 120 s of queue inactivity
 ```
-SSE step order per file: **hash → extract → upload → chunk → summary → entities → graph**
+SSE step order per file: **hash → extract → upload → chunk → summary → classify → entities → graph**
+(Classify runs BEFORE entities — entities are category-specific, so the category must be known first.)
 Frontend: `uploadDocumentsStream()` in `api/documents.ts` → `useUploadStream()` hook → `useFileStore.uploadSession` → `UploadProgressPanel` in `UploadDropzone.tsx`
 
 ### Agent Query Pipeline
@@ -395,7 +407,9 @@ Supported `process_name` values:
 | Value | What it does |
 |---|---|
 | `"summarization"` | Re-generates short + long summary |
-| `"entity_extraction"` | Re-extracts 5 structured entity fields |
+| `"classification"` | Re-classifies doc category (full-text, gpt-4) |
+| `"entity_extraction"` | Re-extracts category-specific entities (Pydantic schema). Auto-classifies first if the doc has no category. |
+| `"reclassify_and_extract"` | Combined backfill: classify then extract, in order (recommended for old corpus) |
 | `"graph_population"` | Re-creates structured Client/Project/Tech/Doc vertices |
 | `"dynamic_graph_extraction"` | Runs LLM entity/rel extraction on chunks → Gremlin |
 | `"chunking"` | Re-downloads blob, re-chunks with SmartChunker, re-indexes |

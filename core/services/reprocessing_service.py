@@ -73,6 +73,19 @@ class ReprocessingService(BaseService):
                 elif process_name == "summarization":
                     self.ingest_service._generate_and_save_summary(file_hash, target_version, metadata_obj)
                 elif process_name == "entity_extraction":
+                    # Extraction is category-driven. If this doc has no category yet
+                    # (old corpus), classify first so the right schema is selected.
+                    if not metadata_obj.document_category:
+                        self.ingest_service._classify_document_type(
+                            file_hash, "v3_contrastive_signals", metadata_obj
+                        )
+                    self.ingest_service._extract_and_save_entities(file_hash, target_version, metadata_obj)
+                elif process_name == "reclassify_and_extract":
+                    # Combined backfill: always classify (full-text, smart) then
+                    # extract the category-specific schema, in the correct order.
+                    self.ingest_service._classify_document_type(
+                        file_hash, "v3_contrastive_signals", metadata_obj
+                    )
                     self.ingest_service._extract_and_save_entities(file_hash, target_version, metadata_obj)
                 elif process_name == "graph_population":
                     if hasattr(self.ingest_service, '_populate_graph') and self.ingest_service.graph_repo:
@@ -102,8 +115,10 @@ class ReprocessingService(BaseService):
                     continue
 
                 # Check if the enrichment method actually stamped the version
-                # (they swallow exceptions internally, so we verify the stamp)
-                if metadata_obj.processing_versions.get(process_name) == target_version:
+                # (they swallow exceptions internally, so we verify the stamp).
+                # The combined process stamps "entity_extraction", not its own name.
+                stamp_key = "entity_extraction" if process_name == "reclassify_and_extract" else process_name
+                if metadata_obj.processing_versions.get(stamp_key) == target_version:
                     success = True
                 else:
                     failed.append({"file_hash": file_hash, "reason": f"{process_name} failed internally (check logs)"})

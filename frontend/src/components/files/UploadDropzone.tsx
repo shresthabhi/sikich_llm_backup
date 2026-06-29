@@ -15,6 +15,7 @@ const STEP_LABELS: Record<string, string> = {
   upload: "Storage",
   chunk: "Chunk",
   summary: "Summary",
+  classify: "Classify",
   entities: "Entities",
   graph: "Graph",
 };

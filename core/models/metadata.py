@@ -41,8 +41,12 @@ class FileMetadata(BaseModel):
     anonymized_chunk_ids: List[str] = Field(default_factory=list)
     anonymization_stats: Dict[str, Any] = Field(default_factory=dict)
 
+    # --- Parse-once cache ----------------------------------------------------
+    parsed_blob_name: str = ""  # {file_hash}_parsed.md — cached DI markdown, reused by all pipelines
+
     # --- Document classification ---------------------------------------------
-    document_category: str = ""  # SOW, MSA, Meeting Notes, NDA, Change Order, etc.
+    document_category: str = ""  # SOW CR, MSA, Meeting Notes, Proposal and Estimates,
+    # Industry Insight, Solution Knowledge, Process Workflow, Project Management, Data Asset, Other
 
     # --- Generated-document fields -----------------------------------------
     document_id: str = ""
@@ -86,6 +90,8 @@ class FileMetadata(BaseModel):
             "anonymized_blob_name": self.anonymized_blob_name,
             "anonymized_chunk_ids": json.dumps(self.anonymized_chunk_ids),
             "anonymization_stats": json.dumps(self.anonymization_stats),
+            # Parse-once cache
+            "parsed_blob_name": self.parsed_blob_name,
             # Document classification
             "document_category": self.document_category,
             # Generated-document fields
@@ -136,6 +142,7 @@ class FileMetadata(BaseModel):
             anonymized_blob_name=entity.get("anonymized_blob_name", ""),
             anonymized_chunk_ids=_safe_json_loads(entity.get("anonymized_chunk_ids"), []),
             anonymization_stats=_safe_json_loads(entity.get("anonymization_stats"), {}),
+            parsed_blob_name=entity.get("parsed_blob_name", ""),
             document_category=entity.get("document_category", ""),
             document_id=entity.get("document_id", ""),
             template_id=entity.get("template_id", ""),

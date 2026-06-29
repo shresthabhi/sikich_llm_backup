@@ -1,6 +1,7 @@
 """Service for file ingestion and indexing operations"""
 
 import os
+import re
 import uuid
 import json
 import tempfile
@@ -436,6 +437,11 @@ class IngestService(BaseService):
             documents = self.file_processor.load_document(tmp_path, file_type)
             _cb("extract", "done", f"{len(documents)} page(s) extracted")
 
+            # Parse-once cache: store the full parsed markdown to a blob so
+            # classification, entity extraction, and anonymization reuse this
+            # single parse instead of re-invoking Document Intelligence (D5).
+            parsed_blob = self._write_parsed_cache(file_hash, documents)
+
             # 6. Add per-chunk metadata.
             chunk_ids: List[str] = []
             for doc in documents:
@@ -488,6 +494,7 @@ class IngestService(BaseService):
                 chunk_ids=chunk_ids,
                 status='indexed',
                 upload_timestamp=_utc_now_iso(),
+                parsed_blob_name=parsed_blob,
                 processing_versions={"chunking": "v2_smart_headers", "embedding": "v1_text-embedding-3-large"},
             )
 
@@ -498,17 +505,17 @@ class IngestService(BaseService):
             summary_text = file_metadata.short_summary or ""
             _cb("summary", "done", summary_text[:100] + ("..." if len(summary_text) > 100 else ""))
 
-            _cb("entities", "start", "Extracting entities")
-            self._extract_and_save_entities(file_hash, "v2_enriched", file_metadata)
-            entities = file_metadata.extracted_entities or {}
-            client = entities.get("client_name") if isinstance(entities, dict) else ""
-            entities_preview = f"Client: {client}" if client else "Entities extracted"
-            _cb("entities", "done", entities_preview)
-
             _cb("classify", "start", "Classifying document type")
-            self._classify_document_type(file_hash, "v1_gpt35_fast", file_metadata)
+            self._classify_document_type(file_hash, "v3_contrastive_signals", file_metadata)
             doc_cat = file_metadata.document_category or "Unknown"
             _cb("classify", "done", f"Category: {doc_cat}")
+
+            _cb("entities", "start", "Extracting entities")
+            self._extract_and_save_entities(file_hash, "v4_null_sanitized", file_metadata)
+            entities = file_metadata.extracted_entities or {}
+            client = entities.get("client_name") or entities.get("client") if isinstance(entities, dict) else ""
+            entities_preview = f"Client: {client}" if client else "Entities extracted"
+            _cb("entities", "done", entities_preview)
 
             if file_metadata.document_category and self.search_client:
                 try:
@@ -848,8 +855,45 @@ class IngestService(BaseService):
         except Exception as e:
             self.logger.error(f"Failed to generate summary for {file_hash}: {e}", exc_info=True)
 
+    def _parsed_blob_name(self, file_hash: str) -> str:
+        """Deterministic blob name for a document's cached parsed markdown."""
+        return f"{file_hash}_parsed.md"
+
+    def _write_parsed_cache(self, file_hash: str, documents) -> str:
+        """Upload the full parsed markdown to a blob so every downstream pipeline
+        reuses one parse (D5). Best-effort: returns "" on failure (callers fall
+        back to a live re-parse).
+        """
+        try:
+            markdown = "\n\n".join(d.page_content for d in documents)
+            if not markdown.strip():
+                return ""
+            blob_name = self._parsed_blob_name(file_hash)
+            self.blob_repo.upload(markdown.encode("utf-8"), blob_name, "text/markdown")
+            self.logger.debug(f"Cached parsed markdown for {file_hash[:8]} ({len(markdown)} chars)")
+            return blob_name
+        except Exception as e:
+            self.logger.warning(f"Failed to cache parsed markdown for {file_hash[:8]}: {e}")
+            return ""
+
     def _load_full_document_text(self, file_hash: str, metadata_obj: FileMetadata) -> str:
-        """Download original blob and return full extracted text for entity extraction."""
+        """Return full document markdown, preferring the parse-once cache (D5).
+
+        Order:
+          1. Cached parsed-markdown blob ({file_hash}_parsed.md) — no re-parse.
+          2. Download original blob + re-parse via the unified loader, then
+             populate the cache for next time.
+        """
+        # 1. Parse-once cache.
+        try:
+            cache_blob = metadata_obj.parsed_blob_name or self._parsed_blob_name(file_hash)
+            cached = self.blob_repo.download(cache_blob)
+            if cached:
+                return cached.decode("utf-8", errors="replace")
+        except Exception as e:
+            self.logger.debug(f"Parsed-cache miss for {file_hash[:8]}: {e}")
+
+        # 2. Live re-parse from the original blob, then cache.
         try:
             blob_name = metadata_obj.blob_name
             if not blob_name:
@@ -866,6 +910,10 @@ class IngestService(BaseService):
                 tmp_path = tmp.name
             try:
                 docs = self.file_processor.load_document(tmp_path, metadata_obj.file_type)
+                # Backfill the cache so future enrichment steps skip the re-parse.
+                cached_name = self._write_parsed_cache(file_hash, docs)
+                if cached_name and not metadata_obj.parsed_blob_name:
+                    metadata_obj.parsed_blob_name = cached_name
                 return " ".join([d.page_content for d in docs])
             finally:
                 if os.path.exists(tmp_path):
@@ -874,7 +922,56 @@ class IngestService(BaseService):
             self.logger.warning(f"Blob download for entity extraction failed for {file_hash[:8]}: {e}")
             return ""
 
+    # Markdown pipe table: header row, separator row, 1+ data rows (mirrors chunker._TABLE_RE).
+    _MD_TABLE_RE = re.compile(
+        r'(\|[^\n]+\|\n\|[-:| ]+\|\n(?:\|[^\n]+\|\n?)+)', re.MULTILINE,
+    )
+
+    def _table_aware_window(self, text: str, limit: int) -> str:
+        """Build an extraction window that never splits a markdown table.
+
+        Whole tables are kept intact (rate tables, data maps); the remaining
+        budget is filled with head + tail prose. If the text fits the limit,
+        it is returned unchanged.
+        """
+        if len(text) <= limit:
+            return text
+
+        # Pull tables out, remember their order.
+        tables = [m.group(0) for m in self._MD_TABLE_RE.finditer(text)]
+        prose = self._MD_TABLE_RE.sub("\n", text)
+
+        # Reserve budget for whole tables first (largest-relevant first, capped).
+        kept_tables: list[str] = []
+        used = 0
+        for tbl in tables:
+            if used + len(tbl) > limit:
+                # Truncate an over-budget single table by rows, marking the cut.
+                if not kept_tables:
+                    head_rows = tbl[: max(0, limit - used - 40)]
+                    kept_tables.append(head_rows + "\n| ... [rows truncated] |")
+                break
+            kept_tables.append(tbl)
+            used += len(tbl)
+
+        # Fill the rest with head + tail prose.
+        prose_budget = max(0, limit - used)
+        if len(prose) > prose_budget:
+            half = prose_budget // 2
+            prose = prose[:half] + "\n\n[...]\n\n" + prose[-half:] if half > 0 else ""
+
+        tables_block = "\n\n".join(kept_tables)
+        return (prose + "\n\n" + tables_block).strip() if tables_block else prose
+
     def _extract_and_save_entities(self, file_hash: str, version: str, metadata_obj: FileMetadata):
+        """Extract category-specific entities using a Pydantic schema + structured output.
+
+        Classification must run BEFORE this (sets ``document_category``). The
+        category selects the schema; ``with_structured_output`` forces every
+        field to be present (missing values become null).
+        """
+        from ..processing.entity_schemas import CATEGORY_SCHEMAS, OtherEntities, build_extraction_prompt, sanitize_entities
+
         self.logger.debug(f"Starting entity extraction for {file_hash}")
         try:
             entity_limit = self._get_text_limit("entity_extraction_chars", 20000)
@@ -885,13 +982,10 @@ class IngestService(BaseService):
             full_text = self._load_full_document_text(file_hash, metadata_obj)
 
             if full_text:
-                # First half: scope/client/project context (document beginning).
-                # Last half: financial terms, billing rates, payment appendices (document end).
-                half = entity_limit // 2
-                if len(full_text) > entity_limit:
-                    text_for_extraction = full_text[:half] + "\n\n[...]\n\n" + full_text[-half:]
-                else:
-                    text_for_extraction = full_text
+                # Table-aware windowing: keep whole markdown tables intact (rate
+                # tables, data maps) and truncate only prose, so category fields
+                # sourced from tables survive (D3).
+                text_for_extraction = self._table_aware_window(full_text, entity_limit)
             else:
                 # Blob download failed — fall back to semantic search.
                 retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
@@ -900,82 +994,60 @@ class IngestService(BaseService):
                     return
                 text_for_extraction = " ".join([c.page_content for c in retrieved_chunks])[:entity_limit]
 
-            entity_prompt = (
-                "From the following document content, extract key entities as a valid JSON object with these keys:\n"
-                "- client_name: The END CLIENT (law firm or company receiving services). "
-                "IMPORTANT: Filevine, Litify, Actionstep, Neos, CasePeer are technology VENDORS, not clients. "
-                "The client is usually named 'Client XXX' or is the law firm / company the SOW is ultimately serving. "
-                f"The filename is: \"{metadata_obj.original_filename}\" — use it as a hint.\n"
-                "- project_name: Name or description of the project/engagement\n"
-                "- technologies: Technologies or products mentioned (comma-separated)\n"
-                "- total_value: Total contract or project value (e.g., \"$52,550.00\")\n"
-                "- effective_date: Contract start or effective date\n"
-                "- billing_rates: Hourly rates by role as a JSON object (e.g., {\"Senior Director\": \"$325/hr\", \"Consultant\": \"$235/hr\"})\n"
-                "- billing_type: One of \"Fixed Price\", \"Time and Materials\", or \"Hybrid\"\n"
-                "- key_deliverables: Main deliverables or services (comma-separated)\n"
-                "- project_duration: Estimated project duration\n"
-                "- payment_terms: Payment schedule or invoicing terms\n\n"
-                "If a value is not found, use null.\n\n"
-                f"Content:\n{text_for_extraction[:entity_limit]}\n\nJSON Output:"
+            # Select the schema for this document's category (set by classification).
+            category = metadata_obj.document_category or "Other"
+            schema_cls = CATEGORY_SCHEMAS.get(category, OtherEntities)
+
+            prompt = build_extraction_prompt(
+                category, metadata_obj.original_filename, text_for_extraction, char_limit=entity_limit,
             )
 
-            fast_llm = self.llm_provider.get_llm("fast")
-            response = fast_llm.invoke(entity_prompt).content
+            smart_llm = self.llm_provider.get_llm("smart")
+            structured_llm = smart_llm.with_structured_output(schema_cls)
+            result = structured_llm.invoke(prompt)
 
-            json_response = response[response.find('{'):response.rfind('}')+1]
-            entities = json.loads(json_response)
+            # model_dump() yields native lists/dicts; nested models (ActionItem) flatten too.
+            entities = result.model_dump()
+            entities = sanitize_entities(entities)
 
             metadata_obj.extracted_entities = entities
 
-            # Promote client_name to top-level metadata field
-            extracted_client = entities.get("client_name")
+            # Promote client to top-level metadata field (key varies by schema).
+            extracted_client = entities.get("client_name") or entities.get("client")
             if extracted_client:
                 metadata_obj.client_name = extracted_client
 
             metadata_obj.processing_versions["entity_extraction"] = version
-            self.logger.info(f"Successfully extracted entities for {file_hash}")
+            self.logger.info(f"Successfully extracted entities for {file_hash} (category={category})")
         except Exception as e:
             self.logger.error(f"Failed to extract entities for {file_hash}: {e}", exc_info=True)
 
     def _classify_document_type(self, file_hash: str, version: str, metadata_obj: FileMetadata):
-        """Classify the document into a semantic category (SOW, MSA, Meeting Notes, etc.)."""
+        """Classify the document into a semantic category using full document text and gpt-4."""
+        from ..processing.entity_schemas import build_classification_prompt, CATEGORY_BLURBS
+
         self.logger.debug(f"Starting document classification for {file_hash}")
         try:
-            retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
-            if not retrieved_chunks:
-                self.logger.warning(f"Cannot classify document: no chunks for {file_hash}.")
-                return
+            full_text = self._load_full_document_text(file_hash, metadata_obj)
+            if not full_text:
+                retrieved_chunks = self._retrieve_chunks_for_file(file_hash, metadata_obj.original_filename)
+                if not retrieved_chunks:
+                    self.logger.warning(f"Cannot classify document: no text for {file_hash}.")
+                    return
+                full_text = " ".join([chunk.page_content for chunk in retrieved_chunks])
 
-            text = " ".join([chunk.page_content for chunk in retrieved_chunks])
-            classify_prompt = (
-                "Classify this document into exactly ONE of the following categories:\n"
-                "- SOW (Statement of Work — scope, deliverables, pricing, timelines)\n"
-                "- MSA (Master Service Agreement — legal terms, conditions, general agreement)\n"
-                "- Change Order (amendments or additions to an existing SOW)\n"
-                "- Meeting Notes (meeting minutes, action items, discussion summaries)\n"
-                "- NDA (Non-Disclosure Agreement)\n"
-                "- Proposal (sales proposal, pitch, estimate)\n"
-                "- Invoice (billing, payment request)\n"
-                "- Data Map (data mapping, field mapping, migration mapping)\n"
-                "- Risk Register (risk assessment, risk log)\n"
-                "- Training Material (guides, manuals, training docs)\n"
-                "- Other\n\n"
-                f"Document content:\n{text[:6000]}\n\n"
-                "Respond with ONLY the category name (e.g., \"SOW\"), nothing else."
+            classify_prompt = build_classification_prompt(
+                full_text, char_limit=8000,
+                file_type=metadata_obj.file_type,
+                filename=metadata_obj.original_filename,
             )
 
-            fast_llm = self.llm_provider.get_llm("fast")
-            response = fast_llm.invoke(classify_prompt).content.strip()
+            smart_llm = self.llm_provider.get_llm("smart")
+            response = smart_llm.invoke(classify_prompt).content.strip()
 
-            # Normalize: extract just the category keyword
-            valid_categories = {
-                "SOW", "MSA", "Change Order", "Meeting Notes", "NDA",
-                "Proposal", "Invoice", "Data Map", "Risk Register",
-                "Training Material", "Other"
-            }
+            valid_categories = set(CATEGORY_BLURBS.keys())
             category = response.split("(")[0].strip().strip('"').strip("'")
             if category not in valid_categories:
-                # Try matching prefix
                 for vc in valid_categories:
                     if category.upper().startswith(vc.upper()):
                         category = vc
@@ -1182,6 +1254,12 @@ class IngestService(BaseService):
                 tmp_path = tmp.name
 
             documents = self.file_processor.load_document(tmp_path, file_type)
+
+            # Refresh the parse-once cache with the latest parse so downstream
+            # enrichment (classify/extract/anon) reuses the new markdown.
+            cached_name = self._write_parsed_cache(file_hash, documents)
+            if cached_name:
+                metadata_obj.parsed_blob_name = cached_name
 
             # 4. Annotate each loaded document with file-level metadata
             new_chunk_ids = []
