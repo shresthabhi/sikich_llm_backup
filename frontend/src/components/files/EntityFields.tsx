@@ -78,7 +78,6 @@ function ListValue({ items }: { items: unknown[] }) {
 function ActionItemsValue({ items }: { items: Array<Record<string, unknown>> }) {
   const [expanded, setExpanded] = useState(false);
   const visible = expanded ? items : items.slice(0, COLLAPSE_THRESHOLD);
-  const hidden = items.length - visible.length;
 
   return (
     <div className="flex flex-col gap-1.5">
