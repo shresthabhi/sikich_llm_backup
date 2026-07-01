@@ -127,6 +127,15 @@ class FileService(BaseService):
                     warnings.append(f"blob_delete_failed: {e}")
                     self.logger.warning(f"Could not delete blob {blob_name}: {e}")
 
+            # Parse-once cache blob ({file_hash}_parsed.md). Use the stored name
+            # if present, else the deterministic default.
+            parsed_blob = (metadata or {}).get('parsed_blob_name') or f"{file_hash}_parsed.md"
+            try:
+                self.blob_repo.delete(parsed_blob)
+            except Exception as e:
+                # Cache blob may not exist (old docs) — not an error worth surfacing.
+                self.logger.debug(f"Parsed-cache blob delete skipped for {parsed_blob}: {e}")
+
             if metadata:
                 for chunk_id in metadata.get('anonymized_chunk_ids', []) or []:
                     try:

@@ -6,6 +6,21 @@ import Badge from "@/components/ui/Badge";
 import TagEditor from "./TagEditor";
 import { Spinner } from "@/components/ui/Badge";
 import EmptyState from "@/components/ui/EmptyState";
+import EntityFields from "./EntityFields";
+
+/** Stable color per document category (Badge supports 5 colors). */
+const CATEGORY_COLORS: Record<string, "blue" | "gray" | "green" | "red" | "purple"> = {
+  "SOW CR": "blue",
+  "MSA": "green",
+  "Meeting Notes": "purple",
+  "Proposal and Estimates": "blue",
+  "Industry Insight": "green",
+  "Solution Knowledge": "purple",
+  "Process Workflow": "red",
+  "Project Management": "blue",
+  "Data Asset": "green",
+  "Other": "gray",
+};
 
 interface FileTableProps {
   items: DocumentMeta[];
@@ -104,19 +119,15 @@ function DetailRow({ file, colSpan }: { file: DocumentMeta; colSpan: number }) {
           {/* Right column */}
           <div className="space-y-3">
             <div>
-              <h4 className="font-medium text-gray-700 mb-1">Extracted Entities</h4>
-              {Object.keys(entities).length > 0 ? (
-                <dl className="space-y-1 text-xs">
-                  {Object.entries(entities).map(([k, v]) => (
-                    <div key={k} className="flex gap-2">
-                      <dt className="font-medium text-gray-500 min-w-[100px]">{k}:</dt>
-                      <dd className="text-gray-600">{v == null ? "\u2014" : String(v)}</dd>
-                    </div>
-                  ))}
-                </dl>
-              ) : (
-                <p className="text-xs italic text-gray-400">Not extracted</p>
-              )}
+              <h4 className="font-medium text-gray-700 mb-1">
+                Extracted Entities
+                {file.document_category && (
+                  <span className="ml-2 text-xs font-normal text-gray-400">
+                    ({file.document_category})
+                  </span>
+                )}
+              </h4>
+              <EntityFields entities={entities} />
             </div>
 
             <div>
@@ -253,7 +264,7 @@ export default function FileTable({
                   </td>
                   <td className="px-4 py-3">
                     {f.document_category ? (
-                      <Badge color={f.document_category === "SOW" ? "blue" : f.document_category === "MSA" ? "green" : "gray"}>
+                      <Badge color={CATEGORY_COLORS[f.document_category] ?? "gray"}>
                         {f.document_category}
                       </Badge>
                     ) : (

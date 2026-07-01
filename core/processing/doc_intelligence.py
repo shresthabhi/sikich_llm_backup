@@ -83,8 +83,11 @@ class DocIntelligenceLoader:
         self.key = key
         self.logger = setup_logger("doc_intelligence")
 
-    def load_pdf(self, file_path: str) -> Optional[List[Document]]:
-        """Extract text + tables from a PDF using Azure Document Intelligence.
+    def load(self, file_path: str) -> Optional[List[Document]]:
+        """Extract text + tables from any DI-eligible file using Azure Document Intelligence.
+
+        ``prebuilt-layout`` accepts PDF, DOCX, XLSX, PPTX, HTML and images —
+        not just PDF — so this is format-agnostic.
 
         Returns cleaned documents with:
         - HTML tables converted to markdown pipe tables
@@ -92,7 +95,7 @@ class DocIntelligenceLoader:
         - Bloated DI metadata (pages, paragraphs, etc.) removed
 
         Args:
-            file_path: Path to the PDF file on disk.
+            file_path: Path to the file on disk.
 
         Returns:
             List of LangChain Document objects with markdown content,
@@ -135,3 +138,7 @@ class DocIntelligenceLoader:
         except Exception as e:
             self.logger.warning(f"Document Intelligence failed for {file_path}: {e}")
             return None
+
+    # Back-compat alias — older callers used load_pdf(); load() is format-agnostic.
+    def load_pdf(self, file_path: str) -> Optional[List[Document]]:
+        return self.load(file_path)
